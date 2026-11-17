@@ -34,6 +34,8 @@ import {
 } from "../lib/hf-space-client";
 import { generateSyntheticSpeechWav } from "../lib/voice-synthesizer";
 import { imageOrchestrator } from "../lib/image-engine/orchestrator";
+import { chatOrchestrator } from "../lib/chat-engine/orchestrator";
+import { diagnosticRunner } from "../lib/chat-engine/diagnostic";
 import { orchestrator, type OrchestratedContext } from "../lib/orchestrator/orchestrator";
 import { UniversalResponseSchema, type UniversalResponse } from "../lib/response-protocol/schema";
 import { buildActivityFromUniversal } from "../lib/response-protocol/normalizer";
@@ -572,16 +574,15 @@ async function proxyModelRequest(
     }
   }
 
-  // Unified Request-Scoped Orchestration (runs ONCE for all chat providers)
+  // 4-Stage Sequential Chat Provider Orchestrator (Own Model -> Hugging Face -> Gemini -> Cloudflare)
   let sharedOrchestratedContext: OrchestratedContext | undefined;
-  let parsedChatData: any;
   if (route.upstreamPath === "/chat" && method === "POST") {
     const parsed = route.schema?.safeParse(req.body);
     if (!parsed?.success) {
       sendError(res, 400, "The model request is invalid.");
       return;
     }
-    parsedChatData = parsed.data;
+    const parsedChatData = parsed.data as any;
     if (Buffer.byteLength(JSON.stringify(parsedChatData)) > 25 * 1024 * 1024) {
       sendError(res, 413, "Chat requests must be 25 MB or smaller.");
       return;
@@ -594,21 +595,13 @@ async function proxyModelRequest(
       conversationId: (req.body as any)?.conversationId,
       personalization: (req.body as any)?.personalization,
     });
+
+    await chatOrchestrator.handleExpressChat(req, res, parsedChatData, sharedOrchestratedContext);
+    return;
   }
 
   const config = getModelConfig();
   if (!config.ok) {
-    // If chat request, try Cloudflare Workers AI high-speed LLM first, then Gemini
-    if (route.upstreamPath === "/chat" && method === "POST") {
-      if (isCloudflareConfigured()) {
-        const handledCf = await handleCloudflareChatFallback(req, res, parsedChatData, sharedOrchestratedContext);
-        if (handledCf) return;
-      }
-      if (process.env.GEMINI_API_KEY?.trim()) {
-        const handled = await fallbackWithGeminiChat(req, res, parsedChatData, sharedOrchestratedContext);
-        if (handled) return;
-      }
-    }
 
     // If 3D generation and primary is unconfigured, return honest 503
     if (route.upstreamPath === "/generate/3d" && method === "POST") {
@@ -630,36 +623,20 @@ async function proxyModelRequest(
       return;
     }
 
-    // If capabilities request and Cloudflare or Gemini is configured, report ready model capabilities
-    if (route.upstreamPath === "/capabilities" && method === "GET" && (isCloudflareConfigured() || process.env.GEMINI_API_KEY?.trim())) {
-      const modalities = ["chat"];
-      if (
-        Boolean(process.env.AYATRISYA_IMAGE_MODEL_ENDPOINT) ||
+    // If capabilities request, report verified multi-stage model capabilities
+    if (route.upstreamPath === "/capabilities" && method === "GET") {
+      const caps = await chatOrchestrator.getCapabilities();
+      const hasImage = Boolean(
+        process.env.AYATRISYA_IMAGE_MODEL_ENDPOINT ||
         isHfImageConfigured() ||
         isCloudflareConfigured()
-      ) {
-        modalities.push("image");
+      );
+      for (const m of caps.models) {
+        if (hasImage && !m.modalities.includes("image")) {
+          m.modalities.push("image");
+        }
       }
-      res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json({
-        models: [
-          {
-            id: "v1-fast",
-            available: true,
-            reason: "Ayatrisya Fast Engine (Cloudflare / Llama 3.1 8B Ready)",
-            streaming: true,
-            attachments: true,
-            modalities,
-          },
-          {
-            id: "v2-best",
-            available: true,
-            reason: "Ayatrisya Reasoning Engine (Active)",
-            streaming: true,
-            attachments: true,
-            modalities,
-          },
-        ],
-      });
+      res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json(caps);
       return;
     }
 
@@ -1034,40 +1011,33 @@ async function proxyModelRequest(
         return;
       }
 
-      // On /capabilities, if primary model fails and Gemini fallback is configured, engage fallback
-      if (route.upstreamPath === "/capabilities" && method === "GET" && process.env.GEMINI_API_KEY?.trim()) {
-        const modalities = ["chat"];
-        if (isCloudflareConfigured()) {
-          modalities.push("image");
-        }
-        res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json({
-          models: [
-            {
-              id: "v1-fast",
-              available: true,
-              reason: "Ayatrisya Fast Engine (Active)",
-              streaming: true,
-              attachments: true,
-              modalities,
-            },
-            {
-              id: "v2-best",
-              available: true,
-              reason: "Ayatrisya Best Result (Active)",
-              streaming: true,
-              attachments: true,
-              modalities,
-            },
-          ],
-        });
+      if (upstream.status === 429) {
+        sendError(res, 429, "Upstream model service rate limit or compute quota exceeded.");
+        return;
+      }
+      if (upstream.status === 401 || upstream.status === 403) {
+        sendError(res, 503, "Upstream model server rejected authentication. Verify AYATRISYA_MODEL_API_KEY.");
         return;
       }
 
-      if (upstream.status === 429) {
-        sendError(res, 429, "Upstream model service rate limit or compute quota exceeded.");
-      } else if (upstream.status === 401 || upstream.status === 403) {
-        sendError(res, 503, "Upstream model server rejected authentication. Verify AYATRISYA_MODEL_API_KEY.");
-      } else if (upstream.status === 404) {
+      // On /capabilities, if primary model fails, report verified multi-stage model capabilities
+      if (route.upstreamPath === "/capabilities" && method === "GET") {
+        const caps = await chatOrchestrator.getCapabilities();
+        const hasImage = Boolean(
+          process.env.AYATRISYA_IMAGE_MODEL_ENDPOINT ||
+          isHfImageConfigured() ||
+          isCloudflareConfigured()
+        );
+        for (const m of caps.models) {
+          if (hasImage && !m.modalities.includes("image")) {
+            m.modalities.push("image");
+          }
+        }
+        res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json(caps);
+        return;
+      }
+
+      if (upstream.status === 404) {
         sendError(res, 503, `Upstream model service does not support endpoint ${route.upstreamPath} (HTTP 404).`);
       } else {
         sendError(res, 503, "The Ayatrisya model service is unavailable or rejected the request.");
@@ -1359,28 +1329,21 @@ async function proxyModelRequest(
         return;
       }
 
-      // On /capabilities, try fallback if connection failed
-      if (route.upstreamPath === "/capabilities" && method === "GET" && process.env.GEMINI_API_KEY?.trim()) {
-        res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json({
-          models: [
-            {
-              id: "v1-fast",
-              available: true,
-              reason: "Ayatrisya Fast Engine (Active)",
-              streaming: true,
-              attachments: true,
-              modalities: ["chat"],
-            },
-            {
-              id: "v2-best",
-              available: true,
-              reason: "Ayatrisya Best Result (Active)",
-              streaming: true,
-              attachments: true,
-              modalities: ["chat"],
-            },
-          ],
-        });
+      // On /capabilities, if connection failed, report verified multi-stage model capabilities
+      if (route.upstreamPath === "/capabilities" && method === "GET") {
+        const caps = await chatOrchestrator.getCapabilities();
+        const hasImage = Boolean(
+          process.env.AYATRISYA_IMAGE_MODEL_ENDPOINT ||
+          isHfImageConfigured() ||
+          Boolean(process.env.GEMINI_API_KEY) ||
+          isCloudflareConfigured()
+        );
+        for (const m of caps.models) {
+          if (hasImage && !m.modalities.includes("image")) {
+            m.modalities.push("image");
+          }
+        }
+        res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json(caps);
         return;
       }
 
@@ -1443,5 +1406,19 @@ router.post("/model/speech", authorizeModelRequest(true), jsonRoute({
   responseLimit: 20 * 1024 * 1024,
   allowedTypes: ["audio/wav", "audio/mpeg"],
 }));
+
+router.get("/model/diagnostics", authorizeModelRequest(true), async (req: Request, res: Response) => {
+  const target = req.query.provider as string | undefined;
+  if (target && ["ayatrisya-only", "huggingface-only", "gemini-only", "cloudflare-only"].includes(target)) {
+    const result = await diagnosticRunner.runSingleProviderDiagnostic(target as any);
+    res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json(result);
+    return;
+  }
+  const results = await diagnosticRunner.runFullDiagnostic();
+  res.status(200).set({ "Cache-Control": "no-store", "Content-Type": "application/json" }).json({
+    diagnostics: results,
+    timestamp: new Date().toISOString(),
+  });
+});
 
 export default router;
