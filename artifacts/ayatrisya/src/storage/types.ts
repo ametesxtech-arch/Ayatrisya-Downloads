@@ -35,6 +35,7 @@ export interface Conversation extends BaseRecord {
   mode?: ChatMode;
   autoTitled?: boolean;
   manualTitle?: boolean;
+  projectId?: string | null;
 }
 export interface ConversationOptions extends ListOptions {
   archived?: boolean; pinned?: boolean; sort?: "newest" | "oldest" | "title"; pinnedFirst?: boolean;

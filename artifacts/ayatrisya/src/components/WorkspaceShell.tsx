@@ -26,6 +26,7 @@ import { WorkspaceHome } from '@/pages/workspace/WorkspaceHome';
 import { GuestWorkspace } from '@/components/GuestWorkspace';
 import { MotionText } from '@/components/MotionText';
 import { openCanvasWithAuth, getCanvasAppUrl } from '@/lib/canvasHandoff';
+import { useDesktopRuntime } from '@/desktop/use-runtime';
 
 const modelNames: Record<ModelId, string> = { 'v1-fast': 'V1 Fast', 'v2-best': 'V2 Best Result' };
 const workspaceModeNames: Record<WorkspaceMode, string> = {
@@ -41,6 +42,7 @@ function WorkspaceContent() {
   const { prefs, save } = usePrefs();
   const { caps } = useCaps();
   const { user, guest, signOut } = useAuth();
+  const { isNative: isNativeDesktop } = useDesktopRuntime();
   const collapsed = prefs.sidebarCollapsed;
   const [mobileOpen, setMobileOpen] = useState(false), [dialog, setDialog] = useState(''), [chatSearch, setChatSearch] = useState(''), [chatPage, setChatPage] = useState(0);
   const menuBtn = useRef<HTMLButtonElement>(null), closeBtn = useRef<HTMLButtonElement>(null);
@@ -292,7 +294,22 @@ function WorkspaceContent() {
           {L('/workspace/research', path === '/workspace/research', <StickyNote size={15} />, 'Research notes')}
           {L('/workspace/documents', path.startsWith('/workspace/documents'), <FileText size={15} />, 'Documents')}
           {L('/workspace/presentations', path === '/workspace/presentations', <Presentation size={15} />, 'Presentations')}
-          {L('/workspace/coding', path.startsWith('/workspace/coding'), <Code2 size={15} />, 'Coding')}
+          <SideLink
+            href="/workspace/coding"
+            active={path.startsWith('/workspace/coding')}
+            icon={<Code2 size={15} />}
+            label="Coding"
+            collapsed={effectiveCollapsed}
+            onSelect={() => setMobileOpen(false)}
+            hint={!isNativeDesktop ? 'This is only for desktop. Please download desktop to use Coding.' : undefined}
+            badge={
+              !isNativeDesktop && !effectiveCollapsed ? (
+                <span className="ml-auto rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[9px] font-medium text-violet-300">
+                  Desktop
+                </span>
+              ) : undefined
+            }
+          />
           <SideLink
             href={getCanvasAppUrl()}
             target="_blank"
@@ -522,6 +539,8 @@ export function SideLink({
   onClick,
   target,
   rel,
+  badge,
+  hint,
 }: {
   href: string;
   active: boolean;
@@ -532,6 +551,8 @@ export function SideLink({
   onClick?: (e: React.MouseEvent) => void;
   target?: string;
   rel?: string;
+  badge?: ReactNode;
+  hint?: string;
 }) {
   return (
     <Link
@@ -545,8 +566,8 @@ export function SideLink({
           onSelect();
         }
       }}
-      title={collapsed ? label : undefined}
-      aria-label={collapsed ? label : undefined}
+      title={hint || (collapsed ? label : undefined)}
+      aria-label={hint || (collapsed ? label : undefined)}
       aria-current={active ? 'page' : undefined}
       className={cx(
         'workspace-nav-link my-0.5 flex min-h-10 items-center gap-3 rounded-lg px-2.5 text-[12px] transition min-w-0 overflow-hidden',
@@ -555,7 +576,12 @@ export function SideLink({
       )}
     >
       <span className="shrink-0">{icon}</span>
-      {!collapsed && <span className="truncate min-w-0">{label}</span>}
+      {!collapsed && (
+        <>
+          <span className="truncate min-w-0">{label}</span>
+          {badge}
+        </>
+      )}
     </Link>
   );
 }

@@ -10,12 +10,14 @@ import {
   Columns2,
   Copy,
   Download,
+  ExternalLink,
   FileCode2,
   Folder,
   FolderOpen,
   FolderPlus,
   Maximize2,
   Minimize2,
+  Monitor,
   PanelBottom,
   PanelLeft,
   PanelRight,
@@ -43,6 +45,7 @@ import {
   parseCodingAgentProposal,
   type CodingAgentProposal,
 } from '@/desktop/coding-agent';
+import { getCanvasAppUrl } from '@/lib/canvasHandoff';
 
 type ProposedEdit = CodingAgentProposal['edits'][number] & { original: string };
 type AgentResult = Omit<CodingAgentProposal, 'edits'> & { edits: ProposedEdit[] };
@@ -484,6 +487,52 @@ export function CodingPage({ notify }: { notify: (m: string) => void }) {
       setAgentBusy(false);
       setConfirmCreate(null);
     }
+  }
+
+  // Web only: Coding workspace requires desktop app
+  if (!nativeDesktop) {
+    return (
+      <div className="flex h-full min-h-[500px] flex-col items-center justify-center p-6 text-center" data-testid="coding-web-only-notice">
+        <div className="max-w-md rounded-2xl border border-white/[.08] bg-[#14161f] p-8 shadow-2xl">
+          <div className="mx-auto grid size-16 place-items-center rounded-2xl border border-violet-400/30 bg-violet-400/10 text-violet-300">
+            <Code2 size={32} />
+          </div>
+          <div className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-300">
+            <Monitor size={13} /> Desktop Only
+          </div>
+          <h2 className="display mt-3 text-xl font-semibold text-slate-100">
+            This is only for desktop
+          </h2>
+          <p className="mt-2 text-sm font-medium text-violet-200">
+            Please download desktop to use Coding.
+          </p>
+          <p className="mt-3 text-xs leading-5 text-slate-400">
+            Ayatrisya Coding operates directly on local folders and host terminal commands with strict permission verification. These capabilities require the native Ayatrisya Desktop app and cannot run inside a standard web browser sandbox.
+          </p>
+          <div className="mt-6 flex flex-col gap-3">
+            <a
+              href="/desktop"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-medium text-white shadow-lg shadow-violet-600/30 transition hover:bg-violet-500"
+              data-testid="button-download-desktop-from-coding"
+            >
+              <Download size={16} /> Download Desktop
+            </a>
+            <a
+              href={getCanvasAppUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[.04] px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-white/[.08] hover:text-white transition"
+              data-testid="link-open-canvas-from-coding"
+            >
+              <ExternalLink size={14} /> Open Canvas Web IDE Instead
+            </a>
+          </div>
+          <p className="mt-5 text-[11px] text-slate-500">
+            Want to build full projects directly in your browser? Use Ayatrisya Canvas IDE for full autonomous vibe-coding without downloading anything.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   // If no project is selected or added yet, show clear welcoming onboard screen
