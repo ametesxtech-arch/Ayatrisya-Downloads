@@ -7,8 +7,9 @@ import { sealOAuthCookie } from "../lib/oauth-security";
 vi.mock("jose", () => ({
   createRemoteJWKSet: () => ({}),
   jwtVerify: async (token: string) => {
-    if (token !== "firebase-id-token") throw new Error("invalid token");
-    return { payload: { sub: "firebase-account-1" } };
+    if (token === "firebase-id-token") return { payload: { sub: "firebase-account-1" } };
+    if (token === "firebase-id-token-user-2") return { payload: { sub: "firebase-account-2" } };
+    throw new Error("invalid token");
   },
 }));
 
@@ -23,6 +24,8 @@ describe("user-owned OAuth connections", () => {
     vi.stubEnv("GITHUB_OAUTH_CLIENT_SECRET", "github-test-secret");
     vi.stubEnv("FIGMA_OAUTH_CLIENT_ID", "figma-test-id");
     vi.stubEnv("FIGMA_OAUTH_CLIENT_SECRET", "figma-test-secret");
+    vi.stubEnv("GOOGLE_OAUTH_CLIENT_ID", "google-test-id");
+    vi.stubEnv("GOOGLE_OAUTH_CLIENT_SECRET", "google-test-secret");
     vi.stubEnv("SESSION_SECRET", "a-long-test-session-secret-for-oauth-cookie-tests");
   });
 
@@ -221,5 +224,207 @@ describe("user-owned OAuth connections", () => {
     const setCookie = response.headers.get("set-cookie");
     expect(setCookie).not.toContain("figma-new-token");
     expect(cookieValue(setCookie, "ayatrisya_figma_connection")).not.toBe(expiredSession);
+  });
+
+  it("starts Google OAuth with PKCE, least-privilege scopes, offline consent, and custom returnPath", async () => {
+    const call = await startApi();
+    const start = await call("/api/integrations/google/start?returnPath=/canvas/board");
+    expect(start.status).toBe(200);
+    const authData = (await start.json()) as { authorizeUrl: string };
+    const authUrl = new URL(authData.authorizeUrl);
+
+    expect(authUrl.origin).toBe("https://accounts.google.com");
+    expect(authUrl.pathname).toBe("/o/oauth2/v2/auth");
+    expect(authUrl.searchParams.get("client_id")).toBe("google-test-id");
+    expect(authUrl.searchParams.get("redirect_uri")).toBe(`${origin}/api/integrations/google/callback`);
+    expect(authUrl.searchParams.get("scope")).toBe("openid email profile https://www.googleapis.com/auth/drive.file");
+    expect(authUrl.searchParams.get("response_type")).toBe("code");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authUrl.searchParams.get("code_challenge")).toBeTruthy();
+    expect(authUrl.searchParams.get("access_type")).toBe("offline");
+    expect(authUrl.searchParams.get("prompt")).toBe("consent");
+
+    const state = authUrl.searchParams.get("state");
+    expect(state).toBeTruthy();
+    const stateCookie = cookieValue(
+      start.headers.get("set-cookie"),
+      "ayatrisya_google_oauth_state",
+    );
+    expect(stateCookie).toBeTruthy();
+  });
+
+  it("completes Google authorization-code exchange server-side without leaking secrets or tokens", async () => {
+    const call = await startApi();
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://oauth2.googleapis.com/token") {
+        const bodyStr = String(init?.body);
+        expect(bodyStr).toContain("code=google-auth-code");
+        expect(bodyStr).toContain("grant_type=authorization_code");
+        expect(bodyStr).toContain("client_id=google-test-id");
+        expect(bodyStr).toContain("client_secret=google-test-secret");
+        expect(bodyStr).toContain("code_verifier=");
+        expect(bodyStr).toContain(encodeURIComponent(`${origin}/api/integrations/google/callback`));
+        return new Response(
+          JSON.stringify({
+            access_token: "google-access-secret-token",
+            refresh_token: "google-refresh-secret-token",
+            expires_in: 3600,
+            token_type: "Bearer",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://openidconnect.googleapis.com/v1/userinfo") {
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "Bearer google-access-secret-token",
+        );
+        return new Response(
+          JSON.stringify({
+            sub: "google-sub-12345",
+            email: "designer@example.com",
+            name: "Ayatrisya Designer",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected test URL: ${url}`);
+    });
+
+    const start = await call("/api/integrations/google/start?returnPath=/canvas/board");
+    const authData = (await start.json()) as { authorizeUrl: string };
+    const authUrl = new URL(authData.authorizeUrl);
+    const state = authUrl.searchParams.get("state");
+    const stateCookie = cookieValue(
+      start.headers.get("set-cookie"),
+      "ayatrisya_google_oauth_state",
+    );
+
+    const callback = await call(
+      `/api/integrations/google/callback?code=google-auth-code&state=${encodeURIComponent(state!)}`,
+      { headers: { Cookie: `ayatrisya_google_oauth_state=${stateCookie}` } },
+    );
+    expect(callback.status).toBe(303);
+    const location = callback.headers.get("location");
+    expect(location).toContain("/canvas/board");
+    expect(location).toContain("connector=google");
+    expect(location).toContain("connection=connected");
+
+    const setCookie = callback.headers.get("set-cookie");
+    expect(setCookie).toContain("Path=/api/integrations");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    const googleCookie = cookieValue(setCookie, "ayatrisya_google_connection");
+    expect(googleCookie).not.toContain("google-access-secret-token");
+    expect(googleCookie).not.toContain("google-refresh-secret-token");
+
+    // Status check
+    const status = await call("/api/integrations/status", {
+      headers: { Cookie: `ayatrisya_google_connection=${googleCookie}` },
+    });
+    expect(status.status).toBe(200);
+    const data = (await status.json()) as {
+      google: { configured: boolean; connected: boolean; accountName?: string };
+    };
+    expect(data.google).toMatchObject({
+      configured: true,
+      connected: true,
+      accountName: "designer@example.com",
+    });
+    expect(JSON.stringify(data)).not.toContain("google-access-secret-token");
+    expect(JSON.stringify(data)).not.toContain("google-refresh-secret-token");
+  });
+
+  it("verifies live Google connection via the test endpoint and auto-refreshes if needed", async () => {
+    const call = await startApi();
+    const expiredSession = sealOAuthCookie({
+      version: 1,
+      provider: "google",
+      firebaseUid: "firebase-account-1",
+      accessToken: "google-expired-token",
+      refreshToken: "google-refresh-token",
+      accountName: "designer@example.com",
+      expiresAt: Date.now() - 5000,
+      refreshExpiresAt: Date.now() + 60_000,
+    });
+
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://oauth2.googleapis.com/token") {
+        const bodyStr = String(init?.body);
+        expect(bodyStr).toContain("grant_type=refresh_token");
+        expect(bodyStr).toContain("refresh_token=google-refresh-token");
+        return new Response(
+          JSON.stringify({
+            access_token: "google-new-token",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://openidconnect.googleapis.com/v1/userinfo") {
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer google-new-token");
+        return new Response(
+          JSON.stringify({
+            sub: "google-sub-12345",
+            email: "designer@example.com",
+            name: "Ayatrisya Designer",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected test URL: ${url}`);
+    });
+
+    const testRes = await call("/api/integrations/google/test", {
+      headers: { Cookie: `ayatrisya_google_connection=${expiredSession}` },
+    });
+    expect(testRes.status).toBe(200);
+    const testData = (await testRes.json()) as {
+      ok: boolean;
+      connected: boolean;
+      provider: string;
+      accountName: string;
+    };
+    expect(testData).toMatchObject({
+      ok: true,
+      connected: true,
+      provider: "google",
+      accountName: "designer@example.com",
+    });
+    expect(JSON.stringify(testData)).not.toContain("google-new-token");
+  });
+
+  it("enforces user isolation and supports disconnection", async () => {
+    const call = await startApi();
+    const user1Session = sealOAuthCookie({
+      version: 1,
+      provider: "google",
+      firebaseUid: "firebase-account-1",
+      accessToken: "google-user1-token",
+      accountName: "user1@example.com",
+      expiresAt: Date.now() + 3600_000,
+    });
+
+    // User 2 tries to access with User 1's cookie:
+    const user2Status = await call("/api/integrations/status", {
+      headers: {
+        Authorization: "Bearer firebase-id-token-user-2",
+        Cookie: `ayatrisya_google_connection=${user1Session}`,
+      },
+    });
+    expect(user2Status.status).toBe(200);
+    const user2Data = (await user2Status.json()) as { google: { connected: boolean } };
+    expect(user2Data.google.connected).toBe(false);
+
+    // Disconnect user 1
+    const disconnectRes = await call("/api/integrations/google/disconnect", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer firebase-id-token",
+        Cookie: `ayatrisya_google_connection=${user1Session}`,
+      },
+    });
+    expect(disconnectRes.status).toBe(204);
   });
 });

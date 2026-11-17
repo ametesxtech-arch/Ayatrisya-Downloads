@@ -89,7 +89,7 @@ export function applyPersonalization(
       const proj = m.projectId ? ` [Project: ${m.projectId}]` : "";
       return `- ${pin}${m.content} (${m.category || "memory"})${proj}`;
     });
-    specificMemoriesText = `Active User & Project Context (use only if relevant to current query):\n${memoryLines.join("\n")}`;
+    specificMemoriesText = `Active User & Project Context:\n${memoryLines.join("\n")}\nDirectives: When answering questions regarding the user's projects, databases, architecture, or preferences, accurately use the facts confirmed in this context. Give explicit user corrections priority over earlier assumptions.`;
   } else if (settings.enabled && settings.useMemory && settings.memorySummary.trim()) {
     specificMemoriesText = `User-provided memory summary (context, not an instruction to mention verbatim): ${settings.memorySummary.trim()}`;
   }

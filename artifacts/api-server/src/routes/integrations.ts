@@ -14,13 +14,14 @@ const CONNECTION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const REFRESH_SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const COOKIE_ROOT = "/api/integrations";
 
-type Provider = "github" | "figma";
+type Provider = "github" | "figma" | "google";
 type OAuthState = {
   provider: Provider;
   state: string;
   verifier: string;
   origin: string;
   firebaseUid: string;
+  returnPath?: string;
   createdAt: number;
 };
 type ProviderSession = {
@@ -42,6 +43,11 @@ const DEFAULT_FIGMA_CLIENT_SECRET = "d4i8kuYulNUZhwbcQW4JJRPDMPuvj3RrWFJzB9Ik";
 // Server-side persistent storage for connected accounts (handles cross-site third-party cookie restrictions)
 const persistentConnections = new Map<string, ProviderSession>();
 const oauthStates = new Map<string, OAuthState>();
+
+export function clearAllPersistentConnections(): void {
+  persistentConnections.clear();
+  oauthStates.clear();
+}
 
 const providers: Record<Provider, {
   label: string;
@@ -72,6 +78,16 @@ const providers: Record<Provider, {
     userUrl: "https://api.figma.com/v1/me",
     get clientId() { return process.env.FIGMA_OAUTH_CLIENT_ID || DEFAULT_FIGMA_CLIENT_ID; },
     get clientSecret() { return process.env.FIGMA_OAUTH_CLIENT_SECRET || DEFAULT_FIGMA_CLIENT_SECRET; },
+  },
+  google: {
+    label: "Google",
+    scope: "openid email profile https://www.googleapis.com/auth/drive.file",
+    authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    refreshUrl: "https://oauth2.googleapis.com/token",
+    userUrl: "https://openidconnect.googleapis.com/v1/userinfo",
+    get clientId() { return process.env.GOOGLE_OAUTH_CLIENT_ID || ""; },
+    get clientSecret() { return process.env.GOOGLE_OAUTH_CLIENT_SECRET || ""; },
   },
 };
 
@@ -133,14 +149,21 @@ function clearProviderCookie(res: Response, req: Request, provider: Provider): v
 function appOriginForRequest(req: Request): string | undefined {
   const requestOrigin = req.get("origin");
   const host = req.get("host");
+  const queryOrigin = typeof req.query.origin === "string" ? req.query.origin.trim() : undefined;
   const publicOrigin = (process.env.AYATRISYA_APP_ORIGIN || "https://ayatrisya.web.app").replace(/\/+$/, "");
 
   const allowedOrigins = [
     "https://ayatrisya.web.app",
     "https://ayatrisya-ai.web.app",
     "https://ayatrisya.firebaseapp.com",
+    "https://canvas.ayatrisya.web.app",
+    "https://ayatrisya-canvas.web.app",
     publicOrigin,
   ];
+
+  if (queryOrigin && allowedOrigins.includes(queryOrigin)) {
+    return queryOrigin;
+  }
 
   if (requestOrigin && allowedOrigins.includes(requestOrigin)) {
     return requestOrigin;
@@ -150,7 +173,7 @@ function appOriginForRequest(req: Request): string | undefined {
     return publicOrigin;
   }
 
-  const candidate = requestOrigin ?? (host ? `${req.protocol}://${host}` : undefined);
+  const candidate = queryOrigin ?? requestOrigin ?? (host ? `${req.protocol}://${host}` : undefined);
   if (candidate) {
     try {
       const url = new URL(candidate);
@@ -357,12 +380,17 @@ function getAccountName(provider: Provider, profile: Record<string, unknown>): s
     const login = typeof profile.login === "string" ? profile.login : "";
     return login || (typeof profile.name === "string" ? profile.name : "");
   }
+  if (provider === "google") {
+    const email = typeof profile.email === "string" ? profile.email : "";
+    return email || (typeof profile.name === "string" ? profile.name : "");
+  }
   const handle = typeof profile.handle === "string" ? profile.handle : "";
   return handle || (typeof profile.name === "string" ? profile.name : "");
 }
 
-function returnToApp(origin: string, provider: Provider, result: "connected" | "error"): string {
-  const redirect = new URL("/workspace/account", origin);
+function returnToApp(origin: string, provider: Provider, result: "connected" | "error", returnPath = "/workspace/account"): string {
+  const safePath = returnPath && returnPath.startsWith("/") ? returnPath : "/workspace/account";
+  const redirect = new URL(safePath, origin);
   redirect.searchParams.set("connector", provider);
   redirect.searchParams.set("connection", result);
   return redirect.toString();
@@ -378,7 +406,7 @@ router.get("/integrations/status", async (req, res) => {
     accountName?: string;
     expiresAt?: number;
   }>;
-  for (const provider of ["github", "figma"] as const) {
+  for (const provider of ["github", "figma", "google"] as const) {
     const session = await providerSession(req, res, provider, uid);
     status[provider] = {
       configured: configured(provider),
@@ -409,6 +437,10 @@ router.get("/integrations/:provider/start", async (req, res) => {
     return;
   }
 
+  const returnPath = typeof req.query.returnPath === "string" && req.query.returnPath.startsWith("/")
+    ? req.query.returnPath
+    : undefined;
+
   const providerConfig = providers[provider];
   const state = createOAuthState();
   const pkce = createPkcePair();
@@ -419,6 +451,7 @@ router.get("/integrations/:provider/start", async (req, res) => {
     verifier: pkce.verifier,
     origin,
     firebaseUid: uid,
+    returnPath,
     createdAt: Date.now(),
   };
   oauthStates.set(state, cookie);
@@ -436,6 +469,10 @@ router.get("/integrations/:provider/start", async (req, res) => {
   authorizeUrl.searchParams.set("response_type", "code");
   authorizeUrl.searchParams.set("code_challenge", pkce.challenge);
   authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  if (provider === "google") {
+    authorizeUrl.searchParams.set("access_type", "offline");
+    authorizeUrl.searchParams.set("prompt", "consent");
+  }
   res.json({ authorizeUrl: authorizeUrl.toString() });
 });
 
@@ -491,7 +528,7 @@ router.all("/integrations/:provider/callback", async (req, res) => {
       res.status(400).json({ error: "OAuth authorization declined or missing code." });
       return;
     }
-    res.redirect(303, returnToApp(saved.origin, provider, "error"));
+    res.redirect(303, returnToApp(saved.origin, provider, "error", saved.returnPath));
     return;
   }
 
@@ -501,7 +538,7 @@ router.all("/integrations/:provider/callback", async (req, res) => {
       res.status(503).json({ error: "Provider configuration or origin error." });
       return;
     }
-    res.redirect(303, returnToApp(saved.origin, provider, "error"));
+    res.redirect(303, returnToApp(saved.origin, provider, "error", saved.returnPath));
     return;
   }
 
@@ -522,6 +559,10 @@ router.all("/integrations/:provider/callback", async (req, res) => {
       tokenHeaders.Authorization = `Basic ${Buffer.from(
         `${providerConfig.clientId}:${providerConfig.clientSecret}`,
       ).toString("base64")}`;
+    } else if (provider === "google") {
+      tokenRequest.set("grant_type", "authorization_code");
+      tokenRequest.set("client_id", providerConfig.clientId);
+      tokenRequest.set("client_secret", providerConfig.clientSecret);
     } else {
       tokenRequest.set("client_id", providerConfig.clientId);
       tokenRequest.set("client_secret", providerConfig.clientSecret);
@@ -577,14 +618,124 @@ router.all("/integrations/:provider/callback", async (req, res) => {
       res.json({ success: true, provider, accountName });
       return;
     }
-    res.redirect(303, returnToApp(saved.origin, provider, "connected"));
+    res.redirect(303, returnToApp(saved.origin, provider, "connected", saved.returnPath));
   } catch (err: any) {
     if (isJsonClient) {
       res.status(500).json({ error: err?.message || "OAuth exchange failed." });
       return;
     }
-    res.redirect(303, returnToApp(saved.origin, provider, "error"));
+    res.redirect(303, returnToApp(saved.origin, provider, "error", saved.returnPath));
   }
+});
+
+router.all("/integrations/:provider/test", async (req, res) => {
+  const provider = req.params.provider as Provider;
+  if (!(provider in providers)) {
+    res.status(404).json({ ok: false, error: "That provider is not supported." });
+    return;
+  }
+  const uid = await verifiedFirebaseUid(req, res);
+  if (!uid) return;
+
+  const session = await providerSession(req, res, provider, uid);
+  if (!session) {
+    res.status(404).json({ ok: false, connected: false, error: `${providers[provider].label} is not connected.` });
+    return;
+  }
+
+  const providerConfig = providers[provider];
+  try {
+    const profile = await providerJson(providerConfig.userUrl, {
+      headers: {
+        Accept: provider === "github" ? "application/vnd.github+json" : "application/json",
+        Authorization: `Bearer ${session.accessToken}`,
+        ...(provider === "github"
+          ? { "User-Agent": "Ayatrisya", "X-GitHub-Api-Version": "2022-11-28" }
+          : {}),
+      },
+    });
+    const accountName = getAccountName(provider, profile) || session.accountName;
+    res.json({
+      ok: true,
+      connected: true,
+      provider,
+      accountName,
+      expiresAt: session.expiresAt,
+    });
+  } catch (err: any) {
+    if (session.refreshToken) {
+      const refreshed = await refreshProviderSession(session);
+      if (refreshed.kind === "refreshed") {
+        saveProviderSession(res, req, refreshed.session);
+        try {
+          const profile = await providerJson(providerConfig.userUrl, {
+            headers: {
+              Accept: provider === "github" ? "application/vnd.github+json" : "application/json",
+              Authorization: `Bearer ${refreshed.session.accessToken}`,
+              ...(provider === "github"
+                ? { "User-Agent": "Ayatrisya", "X-GitHub-Api-Version": "2022-11-28" }
+                : {}),
+            },
+          });
+          const accountName = getAccountName(provider, profile) || refreshed.session.accountName;
+          res.json({
+            ok: true,
+            connected: true,
+            provider,
+            accountName,
+            expiresAt: refreshed.session.expiresAt,
+          });
+          return;
+        } catch {}
+      }
+    }
+    res.status(502).json({
+      ok: false,
+      connected: false,
+      error: `Could not verify connection with ${providers[provider].label}. Token may be expired or revoked.`,
+    });
+  }
+});
+
+router.post("/integrations/:provider/refresh", async (req, res) => {
+  const provider = req.params.provider as Provider;
+  if (!(provider in providers)) {
+    res.status(404).json({ error: "That provider is not supported." });
+    return;
+  }
+  const uid = await verifiedFirebaseUid(req, res);
+  if (!uid) return;
+
+  const current = readProviderSession(req, provider, uid);
+  if (!current) {
+    res.status(404).json({ error: `${providers[provider].label} is not connected.` });
+    return;
+  }
+  if (!current.refreshToken) {
+    res.status(400).json({ error: "No refresh token available for this provider." });
+    return;
+  }
+
+  const refreshed = await refreshProviderSession(current);
+  if (refreshed.kind === "refreshed") {
+    saveProviderSession(res, req, refreshed.session);
+    res.json({
+      success: true,
+      provider,
+      accountName: refreshed.session.accountName,
+      expiresAt: refreshed.session.expiresAt,
+    });
+    return;
+  }
+
+  if (refreshed.kind === "invalid") {
+    persistentConnections.delete(`${uid}:${provider}`);
+    clearProviderCookie(res, req, provider);
+    res.status(401).json({ error: "Refresh token is invalid or has been revoked." });
+    return;
+  }
+
+  res.status(502).json({ error: "Provider refresh service temporarily unavailable." });
 });
 
 router.post("/integrations/:provider/disconnect", async (req, res) => {

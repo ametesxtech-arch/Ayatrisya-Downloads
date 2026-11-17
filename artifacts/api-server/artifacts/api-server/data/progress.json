@@ -166,5 +166,32 @@
     "timeRemainingSeconds": 2400,
     "totalTimeSpentSeconds": 300,
     "updatedAt": "2026-11-17T04:19:38.122Z"
+  },
+  "guest_user:activity_eval_test": {
+    "assessmentId": "activity_eval_test",
+    "userId": "guest_user",
+    "currentQuestionIndex": 0,
+    "answers": {
+      "q_mcq": "a",
+      "q_num": 3.145
+    },
+    "markedForReview": {},
+    "timeRemainingSeconds": 1800,
+    "totalTimeSpentSeconds": 0,
+    "updatedAt": "2026-11-17T15:00:01.614Z"
+  },
+  "learner_42:activity_eval_test": {
+    "assessmentId": "activity_eval_test",
+    "userId": "learner_42",
+    "currentQuestionIndex": 1,
+    "answers": {
+      "q_mcq": "a"
+    },
+    "markedForReview": {
+      "q_num": true
+    },
+    "timeRemainingSeconds": 1600,
+    "totalTimeSpentSeconds": 200,
+    "updatedAt": "2026-11-17T15:00:01.696Z"
   }
 }

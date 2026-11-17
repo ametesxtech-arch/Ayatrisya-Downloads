@@ -7,7 +7,14 @@ import { modelClient } from '@/ai/client';
 
 export function usePrefs() {
   const q = useLocalQuery(() => repository.getPreferences(), []);
-  const prefs: Preferences = { ...defaultPreferences, ...(q.data ?? {}) };
+  const prefs: Preferences = {
+    ...defaultPreferences,
+    ...(q.data ?? {}),
+    personalization: {
+      ...defaultPreferences.personalization,
+      ...(q.data?.personalization ?? {}),
+    },
+  };
   const save = useCallback(async (patch: Partial<Preferences>) => {
     try { return await repository.savePreferences(patch); } catch {
       pushNotice('Preferences could not be saved in this browser. Check storage availability and try again.');

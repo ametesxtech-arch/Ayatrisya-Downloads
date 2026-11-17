@@ -350,4 +350,101 @@ describe("Automatic AI Memory — Mandatory Behaviour Acceptance Tests", () => {
     expect(importedMemories.some((m) => m.content.includes("tabs over spaces"))).toBe(true);
     expect(importedMemories.some((m) => m.content.includes("SQLite"))).toBe(true);
   });
+
+  // P0 Core Scenario: Cross-Chat Project Orion & PostgreSQL
+  it("P0 Scenario: Chat A establishes Project Orion & PostgreSQL, Chat B retrieves it in a new conversation", async () => {
+    const repo = createTestRepo("user-orion");
+    const manager = new IntelligentMemoryContextManager(repo);
+
+    // Chat A: User provides project name and database in conversation A
+    const chatAMessage = "My project is called Project Orion. Its primary database is PostgreSQL.";
+    const chatAReply = "Got it! I will remember that Project Orion uses PostgreSQL as its primary database.";
+
+    const extraction = await manager.processTurnAndExtractMemories(chatAMessage, chatAReply, {
+      conversationId: "conv-chat-a",
+    });
+
+    expect(extraction.added.length).toBeGreaterThan(0);
+    expect(extraction.added.some((m) => m.content.includes("Project Orion") && m.content.includes("PostgreSQL"))).toBe(true);
+
+    // Chat B: Completely new conversation asking about Project Orion database
+    const contextPkg = await manager.buildContextPackage("What database does Project Orion use?", {
+      currentConversationId: "conv-chat-b",
+    });
+
+    expect(contextPkg.rankedMemories.length).toBeGreaterThan(0);
+    const topMemory = contextPkg.rankedMemories[0];
+    expect(topMemory.content).toContain("Project Orion");
+    expect(topMemory.content).toContain("PostgreSQL");
+    expect(topMemory.score).toBeGreaterThan(0.4);
+
+    // Verify Layer B summary was synthesized
+    const summaryEngine = new AIMemorySummaryEngine(repo);
+    const summary = await summaryEngine.getSummary();
+    expect(summary).not.toBeNull();
+    const summaryStr = JSON.stringify(summary?.sections || {});
+    expect(summaryStr).toContain("PostgreSQL");
+
+    // Chat C: Correction scenario — user updates the database
+    const correctionResult = await manager.processTurnAndExtractMemories(
+      "Actually, Project Orion switched from PostgreSQL to SQLite.",
+      "Understood, updated Project Orion to use SQLite.",
+      { conversationId: "conv-chat-c" }
+    );
+
+    expect(correctionResult.contradictionsDetected).toBeGreaterThanOrEqual(1);
+    expect(correctionResult.superseded.some((s) => s.content.includes("PostgreSQL"))).toBe(true);
+
+    // Chat D: New conversation retrieves the updated fact (SQLite, not PostgreSQL)
+    const updatedPkg = await manager.buildContextPackage("What database does Project Orion use?", {
+      currentConversationId: "conv-chat-d",
+    });
+
+    expect(updatedPkg.rankedMemories.some((m) => m.content.includes("SQLite"))).toBe(true);
+    expect(updatedPkg.rankedMemories.some((m) => m.content.includes("PostgreSQL"))).toBe(false);
+  });
+
+  // Strict Project Boundaries
+  it("Strict Project Boundaries: memories from Project Alpha are never injected into Project Beta", async () => {
+    const repo = createTestRepo("user-multi-project");
+    const manager = new IntelligentMemoryContextManager(repo);
+
+    // Add memory for Project Alpha
+    await manager.processTurnAndExtractMemories(
+      "We use Cassandra for our time-series metrics in Project Alpha.",
+      "Noted Cassandra for Project Alpha.",
+      { conversationId: "conv-alpha-1", projectId: "proj-alpha" }
+    );
+
+    // Query from within Project Beta
+    const betaContext = await manager.buildContextPackage("What database do we use for metrics?", {
+      projectId: "proj-beta",
+      currentConversationId: "conv-beta-1",
+    });
+
+    // Project Alpha memory MUST NOT be injected into Project Beta
+    expect(betaContext.rankedMemories.some((m) => m.projectId === "proj-alpha")).toBe(false);
+    expect(betaContext.rankedMemories.some((m) => m.content.includes("Cassandra"))).toBe(false);
+  });
+
+  // Cross-User Isolation
+  it("Cross-User Isolation: User Bob cannot retrieve User Alice's stored memories", async () => {
+    const dbName = `isolated-db-${crypto.randomUUID()}`;
+    const repoAlice = createTestRepo("user-alice", dbName);
+    const managerAlice = new IntelligentMemoryContextManager(repoAlice);
+
+    await managerAlice.processTurnAndExtractMemories(
+      "My project is called SecretProject and its database is CockroachDB.",
+      "Acknowledged SecretProject.",
+      { conversationId: "conv-alice" }
+    );
+
+    // User Bob on the same repository / DB
+    const repoBob = createTestRepo("user-bob", dbName);
+    const managerBob = new IntelligentMemoryContextManager(repoBob);
+
+    const bobContext = await managerBob.buildContextPackage("What database does SecretProject use?");
+    expect(bobContext.rankedMemories.length).toBe(0);
+    expect(bobContext.summaryContext).toBe("");
+  });
 });

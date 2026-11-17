@@ -150,7 +150,7 @@ export class IntelligentMemoryContextManager {
       kbCharsUsed +
       pastConversationExcerpts.reduce((acc, p) => acc + p.turnContent.length + 40, 0);
 
-    return {
+    const pkg: MemoryContextPackage = {
       summaryContext,
       rankedMemories,
       knowledgePassages,
@@ -158,6 +158,12 @@ export class IntelligentMemoryContextManager {
       projectContext,
       totalEstimatedTokens: Math.ceil(totalEstimatedChars / 4),
     };
+
+    console.info(
+      `[AIMemory:Context] Packaged context: ${rankedMemories.length} ranked memories, ${pastConversationExcerpts.length} chat excerpts, summaryLength: ${summaryContext.length}, estTokens: ${pkg.totalEstimatedTokens}`
+    );
+
+    return pkg;
   }
 
   // =========================================================================
@@ -195,8 +201,41 @@ export class IntelligentMemoryContextManager {
       const ageDays = (now - new Date(m.updatedAt).getTime()) / (1000 * 60 * 60 * 24);
       const recencyScore = Math.exp(-ageDays / 30);
 
-      // 4. Project Alignment
-      const projectScore = options.projectId && m.projectId === options.projectId ? 1.0 : m.projectId ? 0.2 : 0.6;
+      // 4. Project Alignment & Boundaries
+      let projectScore = 0.5;
+      if (options.projectId) {
+        if (m.projectId === options.projectId) {
+          projectScore = 1.0;
+        } else if (m.projectId) {
+          // Explicitly bound to a DIFFERENT project: NEVER inject into this project context
+          return {
+            id: m.id,
+            content: m.content,
+            category: m.category,
+            score: 0,
+            pinned: m.pinned,
+            projectId: m.projectId,
+            sourceConversationId: m.sourceConversationId,
+            length: m.content.length,
+          };
+        } else {
+          // Global memory: allowed within project with neutral score
+          projectScore = 0.6;
+        }
+      } else {
+        // Outside a project (general chat):
+        if (m.projectId) {
+          // If memory is bound to a project, only score if query actually references the project
+          const projTokens = this.tokenize(m.projectId);
+          let projMatched = false;
+          for (const pt of projTokens) {
+            if (queryTokens.has(pt)) { projMatched = true; break; }
+          }
+          projectScore = projMatched ? 0.9 : 0.1;
+        } else {
+          projectScore = 0.7;
+        }
+      }
 
       // 5. Pinned Bonus
       const pinnedScore = m.pinned ? 1.0 : 0.0;
@@ -409,23 +448,39 @@ export class IntelligentMemoryContextManager {
     };
 
     // Filter non-actionable or trivial messages
-    if (text.length < 10 || text.startsWith("/")) {
+    if (text.length < 8 || text.startsWith("/")) {
       return result;
     }
 
     // Explicit memory correction check (e.g. "Actually I use X now", "Correction: ...", "Switched from X to Y")
-    const isExplicitCorrection = /\b(actually|correction:|changed to|switched to|update memory|no longer use|instead of|replace .* with|stop using|switch(?:ed)? from|switched our)\b/i.test(text);
+    const isExplicitCorrection = /\b(actually|correction:?|changed to|switched to|update memory|no longer use|instead of|replace .* with|stop using|switch(?:ed)? from|switched our|changed from|migrated from)\b/i.test(text);
 
-    // Extraction pattern matching across preferences, technical stack, projects, and work styles
-    const candidateClues = /\b(i prefer|we prefer|i want|we want|i like|i always|we always|always use|never use|i never|my name is|i am a|we are a|i am working on|we are working on|i am building|we are building|my project is|our project is|our repo is|our app is|our stack is|we use|i use|my goal is|our goal is|i decided to|we decided to|decided to|settled on|we settled on|we chose|i chose|timezone is|my email is|prefer .* over|switched from|my working hours|i work remotely|working on)\b/i;
+    // Comprehensive extraction pattern matching across preferences, technical stack, projects, decisions, and work styles
+    const candidateClues = /\b(i prefer|we prefer|prefer\b|i want|we want|i like|i always|we always|always use|never use|always do|never do|always respond|i never|avoid\b|my name is|call me|i am a|i am an|we are a|we are an|i work as|my role is|my team is|our team is|i am working on|we are working on|working on|i am building|we are building|building\b|my project is|our project is|project is called|is called|repo is|our app is|my app is|our stack is|tech stack|we use|i use|using\b|uses\b|built with|written in|runs on|deployed (?:on|to)|hosted (?:on|at)|database is|db is|primary database|its database|our database|the database|framework is|backend is|frontend is|my goal is|our goal is|i decided to|we decided to|decided to|settled on|we settled on|we chose|i chose|timezone is|my email is|my working hours|i work remotely|i live in|based in|located in|please note|note that|remember that|keep in mind)\b/i;
 
     if (!isExplicitCorrection && !candidateClues.test(text)) {
       return result;
     }
 
-    const sentences = text.match(/[^.!?]+[.!?]?/g) || [text];
+    // Determine candidate statements:
+    // If the turn is a cohesive multi-sentence declaration without explicit negative directives (<= 350 chars, e.g. "My project is called Project Orion. Its primary database is PostgreSQL."),
+    // keep the unified turn as the primary candidate so subject/entity ("Project Orion") and attribute ("PostgreSQL") remain bound together.
+    const rawSentences = text.match(/[^.!?]+[.!?]?/g) || [text];
+    const candidateStatements: string[] = [];
 
-    for (const rawSentence of sentences) {
+    const hasNegativeDirective = /\b(stop using|no longer use|don't use|do not use|switch(?:ed)? from|instead of)\b/i.test(text);
+    if (!isExplicitCorrection && !hasNegativeDirective && text.length <= 350 && rawSentences.length > 1 && candidateClues.test(text)) {
+      candidateStatements.push(text.trim());
+    } else {
+      for (const raw of rawSentences) {
+        const trimmed = raw.trim().replace(/^[-*•\s]+/, "");
+        if (trimmed.length >= 8 && (isExplicitCorrection || candidateClues.test(trimmed))) {
+          candidateStatements.push(trimmed);
+        }
+      }
+    }
+
+    for (const rawSentence of candidateStatements) {
       const sentence = rawSentence.trim().replace(/^[-*•\s]+/, "");
       if (sentence.length < 8) continue;
       if (!isExplicitCorrection && !candidateClues.test(sentence)) continue;
@@ -439,11 +494,13 @@ export class IntelligentMemoryContextManager {
 
       // Classify Category
       let category: MemoryCategory = "user_preference";
-      if (/project|app|codebase|repo|building|dashboard|backend|frontend/i.test(sentence)) {
+      if (/\b(prefer|like|style|tone|format|always|never|avoid|i always|we always|i never)\b/i.test(sentence) && !/\b(decided|chose|settled on|switched to|migrated to)\b/i.test(sentence)) {
+        category = "user_preference";
+      } else if (/project|app|codebase|repo|building|dashboard|backend|frontend/i.test(sentence)) {
         category = "project_context";
-      } else if (/decided|chosen|architect|settled on|switch(?:ed)?|changed|database|stack|we use|framework|library/i.test(sentence)) {
+      } else if (/database|db|postgres|mysql|sqlite|mongo|redis|decided|chosen|architect|settled on|switch(?:ed)?|changed|stack|we use|framework|library|language|python|typescript|golang|rust|react|vue/i.test(sentence)) {
         category = "technical_decision";
-      } else if (/schedule|work|team|hours|calendar|daily|weekly|remote/i.test(sentence)) {
+      } else if (/schedule|work|team|hours|calendar|daily|weekly|remote|timezone|role|job/i.test(sentence)) {
         category = "work_preference";
       }
 
@@ -465,9 +522,14 @@ export class IntelligentMemoryContextManager {
         const overlap = this.calculateOverlap(sentenceTokens, oldTokens);
 
         const targetMatchesDirectly = supersededTarget && oldContentLower.includes(supersededTarget);
+        const sharesSpecificDomain =
+          (/\b(database|db|postgres|mysql|sqlite|mongo|redis)\b/i.test(sentence) && /\b(database|db|postgres|mysql|sqlite|mongo|redis)\b/i.test(oldContentLower)) ||
+          (/\b(framework|react|vue|angular|svelte|next|nuxt)\b/i.test(sentence) && /\b(framework|react|vue|angular|svelte|next|nuxt)\b/i.test(oldContentLower)) ||
+          (/\b(theme|dark mode|light mode|styling)\b/i.test(sentence) && /\b(theme|dark mode|light mode|styling)\b/i.test(oldContentLower));
+
         const sharesDomain =
           (oldMem.category === category || oldMem.category === "technical_decision" || oldMem.category === "user_preference") &&
-          (overlap >= 0.35 || targetMatchesDirectly);
+          (overlap >= 0.25 || targetMatchesDirectly || (sharesSpecificDomain && isExplicitCorrection));
 
         if ((sharesDomain && isExplicitCorrection) || targetMatchesDirectly) {
           result.contradictionsDetected++;
@@ -493,23 +555,31 @@ export class IntelligentMemoryContextManager {
       });
 
       if (!isDuplicate) {
+        // Cleanse replacement statements: e.g. "switched from X to Y" -> "switched to Y"
+        const finalSentence = sentence.replace(
+          /\b(switched|switch|changed|migrated|moved)\s+from\s+[a-zA-Z0-9_#-]+\s+to\s+/i,
+          (_m, verb) => `${verb} to `
+        );
+        const finalTokens = this.tokenize(finalSentence);
+
         try {
           const entry = await this.safeCreateMemory({
             category,
-            content: sentence,
+            content: finalSentence,
             sourceConversationId: options.conversationId || null,
             projectId: options.projectId || null,
-            tags: Array.from(sentenceTokens).slice(0, 5),
+            tags: Array.from(finalTokens).slice(0, 8),
           });
           result.added.push(entry);
+          console.info(`[AIMemory:Write] Persisted memory [${category}]: "${finalSentence.slice(0, 60)}..."`);
         } catch (err: any) {
           result.failures.push(err?.message || "Failed to persist memory");
           this.queueWriteRecovery({
             category,
-            content: sentence,
+            content: finalSentence,
             sourceConversationId: options.conversationId || null,
             projectId: options.projectId || null,
-            tags: Array.from(sentenceTokens).slice(0, 5),
+            tags: Array.from(finalTokens).slice(0, 8),
           });
         }
       }
@@ -711,12 +781,16 @@ export class IntelligentMemoryContextManager {
   // TOKENIZATION & STRING HELPERS
   // =========================================================================
 
+  private static readonly SHORT_TECHNICAL_WORDS = new Set([
+    "db", "go", "ai", "js", "ts", "ui", "os", "ml", "ci", "cd", "pr", "sql", "git",
+  ]);
+
   private tokenize(text: string): Set<string> {
     const words = text
       .toLowerCase()
       .replace(/[^\w\s]/g, " ")
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !this.isStopWord(w));
+      .filter((w) => (w.length >= 3 || IntelligentMemoryContextManager.SHORT_TECHNICAL_WORDS.has(w)) && !this.isStopWord(w));
     return new Set(words);
   }
 
@@ -737,6 +811,8 @@ export class IntelligentMemoryContextManager {
       "get", "which", "when", "make", "can", "like", "time", "just",
       "him", "know", "take", "people", "into", "year", "your", "good",
       "some", "could", "them", "see", "other", "than", "then", "now",
+      "does", "doing", "did", "were", "been", "being", "how", "why",
+      "are", "was", "has", "had",
     ]);
     return stops.has(w);
   }

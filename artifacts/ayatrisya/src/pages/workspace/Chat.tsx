@@ -110,6 +110,22 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     };
   }, []);
 
+  // Layer A: Conversation Memory durability — preserve streaming output if page is reloaded or closed
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      if (runningRef.current && streamRef.current.trim() && id) {
+        const partial = `${streamRef.current.trim()}\n\n*[Response generation was interrupted by page reload]*`;
+        void repository.addMessage(id, partial, 'assistant');
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
+    };
+  }, [id]);
+
   const isSearchQuery = useMemo(() => {
     const candidate = (pendingQuery || text || stream || '').trim().toLowerCase();
     return (
@@ -279,6 +295,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           void memoryContextManager.flushRecoveryQueue(); // Drain pending write queue in background
           contextPkg = await memoryContextManager.buildContextPackage(latestTurn.content, {
             currentConversationId: cid,
+            projectId: conv.data?.projectId || null,
             activeArtifacts: canvas.isOpen && canvas.activeFile ? [canvas.activeFile.name] : [],
           });
         } catch (ctxErr) {
@@ -286,9 +303,23 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         }
       }
 
+      // Layer A: Context management for long conversations
+      // Preserve original root context (first 2 turns) and recent active context (last 16 turns)
+      let managedHistory = history;
+      if (history.length > 20) {
+        const head = history.slice(0, 2);
+        const tail = history.slice(-16);
+        const omittedCount = history.length - (head.length + tail.length);
+        const contextNotice: Turn[number] = {
+          role: "assistant",
+          content: `*[Earlier conversation turns (${omittedCount} messages) summarized for active context management. Core project memory and recent turns preserved.]*`,
+        };
+        managedHistory = [...head, contextNotice, ...tail];
+      }
+
       const job = modelClient.submitJob({
         kind: "chat",
-        messages: applyPersonalization(history, prefs.personalization, {
+        messages: applyPersonalization(managedHistory, prefs.personalization, {
           memories: contextPkg.rankedMemories,
           memorySummary: contextPkg.summaryContext,
           knowledgePassages: contextPkg.knowledgePassages,
@@ -373,6 +404,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
               const memoryContextManager = new IntelligentMemoryContextManager(repository);
               await memoryContextManager.processTurnAndExtractMemories(latestTurn.content, finalOut, {
                 conversationId: cid,
+                projectId: conv.data?.projectId || null,
               });
             } catch (err) {
               console.warn('[AI Memory] Auto-memory extraction turn notice:', err);

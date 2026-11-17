@@ -76,6 +76,14 @@ export function isAllowedApiOrigin(
 
   if (configuredOrigins.includes(requestOrigin)) return true;
 
+  try {
+    const url = new URL(requestOrigin);
+    const host = url.hostname.toLowerCase();
+    if ((host.endsWith(".web.app") || host.endsWith(".firebaseapp.com")) && host.includes("ayatrisya")) {
+      return true;
+    }
+  } catch {}
+
   if (environment.NODE_ENV !== "production") {
     const devOrigin = configuredHttpsOrigin(environment.REPLIT_DEV_DOMAIN);
     if (devOrigin && requestOrigin === devOrigin) return true;

@@ -2533,8 +2533,8 @@
     "topicSummary": [
       "General"
     ],
-    "createdAt": "2026-11-17T04:19:40.132Z",
-    "updatedAt": "2026-11-17T04:19:40.135Z"
+    "createdAt": "2026-11-17T15:00:09.135Z",
+    "updatedAt": "2026-11-17T15:00:09.138Z"
   },
   {
     "id": "exam_1794886316376_5obyj",
@@ -5037,5 +5037,208 @@
     "createdBy": "guest_user",
     "createdAt": "2026-11-17T04:19:38.339Z",
     "updatedAt": "2026-11-17T04:19:38.339Z"
+  },
+  {
+    "id": "msg_1-assessment-2",
+    "title": "Indian History Quiz",
+    "mode": "practice",
+    "timeLimitMinutes": 5,
+    "passingScore": 70,
+    "questions": [
+      {
+        "id": "q1",
+        "type": "single_choice",
+        "question": "Who was the founder of the Maurya Empire?",
+        "options": [
+          {
+            "id": "a",
+            "label": "Ashoka"
+          },
+          {
+            "id": "b",
+            "label": "Chandragupta Maurya"
+          },
+          {
+            "id": "c",
+            "label": "Bindusara"
+          },
+          {
+            "id": "d",
+            "label": "Harsha"
+          }
+        ],
+        "correctAnswer": "b",
+        "explanation": "Chandragupta Maurya founded the Maurya Empire in 322 BCE.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1
+      }
+    ],
+    "topicSummary": [
+      "General"
+    ],
+    "createdAt": "2026-11-17T15:00:00.711Z",
+    "updatedAt": "2026-11-17T15:00:00.715Z"
+  },
+  {
+    "id": "msg_followup-assessment-auto",
+    "title": "Interactive Practice Assessment",
+    "description": "Practice questions auto-structured for interactive answering.",
+    "mode": "practice",
+    "timeLimitMinutes": 5,
+    "passingScore": 70,
+    "questions": [
+      {
+        "id": "q1",
+        "type": "single_choice",
+        "question": "What is the powerhouse of the cell?",
+        "options": [
+          {
+            "id": "a",
+            "label": "Nucleus"
+          },
+          {
+            "id": "b",
+            "label": "Mitochondria"
+          },
+          {
+            "id": "c",
+            "label": "Ribosome"
+          },
+          {
+            "id": "d",
+            "label": "Endoplasmic Reticulum"
+          }
+        ],
+        "correctAnswer": "b",
+        "explanation": "Mitochondria produce ATP through cellular respiration.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1
+      },
+      {
+        "id": "q2",
+        "type": "single_choice",
+        "question": "Which organelle contains chlorophyll?",
+        "options": [
+          {
+            "id": "a",
+            "label": "Chloroplast"
+          },
+          {
+            "id": "b",
+            "label": "Vacuole"
+          },
+          {
+            "id": "c",
+            "label": "Golgi apparatus"
+          },
+          {
+            "id": "d",
+            "label": "Lysosome"
+          }
+        ],
+        "correctAnswer": "a",
+        "explanation": "Chloroplasts contain chlorophyll for photosynthesis.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1
+      }
+    ],
+    "topicSummary": [
+      "General"
+    ],
+    "createdAt": "2026-11-17T15:00:00.776Z",
+    "updatedAt": "2026-11-17T15:00:00.776Z"
+  },
+  {
+    "id": "activity_eval_test",
+    "title": "Science & Math Evaluation",
+    "mode": "practice",
+    "timeLimitMinutes": 30,
+    "passingScore": 70,
+    "questions": [
+      {
+        "id": "q_mcq",
+        "type": "single_choice",
+        "question": "What is the speed of light in vacuum?",
+        "options": [
+          {
+            "id": "a",
+            "label": "3 x 10^8 m/s"
+          },
+          {
+            "id": "b",
+            "label": "3 x 10^6 m/s"
+          }
+        ],
+        "correctAnswer": "a",
+        "explanation": "Light travels at approximately 299,792,458 m/s in vacuum.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1
+      },
+      {
+        "id": "q_num",
+        "type": "numerical",
+        "question": "Calculate the value of pi to two decimal places.",
+        "correctAnswer": 3.14,
+        "explanation": "Pi is approximately 3.14159.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1,
+        "tolerance": 0.01
+      }
+    ],
+    "topicSummary": [
+      "General"
+    ],
+    "createdBy": "guest_user",
+    "createdAt": "2026-11-17T15:00:01.284Z",
+    "updatedAt": "2026-11-17T15:00:01.284Z"
+  },
+  {
+    "id": "msg_stream-assessment-2",
+    "title": "Algebraic Equations",
+    "mode": "practice",
+    "timeLimitMinutes": 5,
+    "passingScore": 70,
+    "questions": [
+      {
+        "id": "q1",
+        "type": "single_choice",
+        "question": "Solve for x: 2x + 4 = 10",
+        "options": [
+          {
+            "id": "a",
+            "label": "x = 2"
+          },
+          {
+            "id": "b",
+            "label": "x = 3"
+          },
+          {
+            "id": "c",
+            "label": "x = 4"
+          }
+        ],
+        "correctAnswer": "b",
+        "explanation": "2x = 6, so x = 3.",
+        "topic": "General",
+        "difficulty": "medium",
+        "isPyq": false,
+        "marks": 1
+      }
+    ],
+    "topicSummary": [
+      "General"
+    ],
+    "createdAt": "2026-11-17T15:00:01.964Z",
+    "updatedAt": "2026-11-17T15:00:01.964Z"
   }
 ]
