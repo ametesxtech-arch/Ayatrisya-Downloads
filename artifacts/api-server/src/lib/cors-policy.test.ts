@@ -7,6 +7,12 @@ describe("API CORS policy", () => {
       NODE_ENV: "production",
       AYATRISYA_APP_ORIGIN: "https://ayatrisya.example",
     })).toBe(true);
+    expect(isAllowedApiOrigin("https://canvas.ayatrisya.web.app", {
+      NODE_ENV: "production",
+    })).toBe(true);
+    expect(isAllowedApiOrigin("https://ayatrisya-canvas.web.app", {
+      NODE_ENV: "production",
+    })).toBe(true);
   });
 
   it("allows explicitly configured Replit domains, not sibling domains", () => {
