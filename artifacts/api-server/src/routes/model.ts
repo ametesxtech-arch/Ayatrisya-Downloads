@@ -576,13 +576,14 @@ async function proxyModelRequest(
 
   // 4-Stage Sequential Chat Provider Orchestrator (Own Model -> Hugging Face -> Gemini -> Cloudflare)
   let sharedOrchestratedContext: OrchestratedContext | undefined;
+  let parsedChatData: any;
   if (route.upstreamPath === "/chat" && method === "POST") {
     const parsed = route.schema?.safeParse(req.body);
     if (!parsed?.success) {
       sendError(res, 400, "The model request is invalid.");
       return;
     }
-    const parsedChatData = parsed.data as any;
+    parsedChatData = parsed.data as any;
     if (Buffer.byteLength(JSON.stringify(parsedChatData)) > 25 * 1024 * 1024) {
       sendError(res, 413, "Chat requests must be 25 MB or smaller.");
       return;

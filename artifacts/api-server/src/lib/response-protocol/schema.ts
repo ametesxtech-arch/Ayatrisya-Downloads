@@ -246,6 +246,8 @@ export const UniversalResponseSchema = z.object({
   conversationId: z.string(),
   intent: z.enum([
     "general_conversation",
+    "correspondence_or_creative",
+    "summarization",
     "assessment_request",
     "code_generation",
     "project_planning",
