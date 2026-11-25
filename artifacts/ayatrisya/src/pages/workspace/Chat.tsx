@@ -18,6 +18,12 @@ import { ChatInlineImage } from '@/components/ChatInlineImage';
 import { repository } from '@/storage/repository';
 import { useLocalQuery } from '@/storage/hooks';
 import { modelClient } from '@/ai/client';
+import {
+  buildContinuationPrompt,
+  buildIntelligentChatContext,
+  estimateTokens,
+  type ContextAssemblyResult,
+} from '@/ai/context-manager';
 import { applyPersonalization } from '@/ai/personalization';
 import { useCaps, usePrefs } from '@/hooks/use-prefs';
 import { useAuth } from '@/integrations/firebase/AuthProvider';
@@ -98,6 +104,8 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
   const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [pendingQuery, setPendingQuery] = useState('');
+  const [contextTelemetry, setContextTelemetry] = useState<ContextAssemblyResult['telemetry'] | null>(null);
+  const [stopReason, setStopReason] = useState<'complete' | 'length' | 'cancelled' | 'rate_limit' | 'network' | 'error'>('complete');
 
   useEffect(() => {
     const onTts = (e: any) => setIsTtsSpeaking(Boolean(e.detail?.isSpeaking));
@@ -303,19 +311,29 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         }
       }
 
-      // Layer A: Context management for long conversations
-      // Preserve original root context (first 2 turns) and recent active context (last 16 turns)
-      let managedHistory = history;
-      if (history.length > 20) {
-        const head = history.slice(0, 2);
-        const tail = history.slice(-16);
-        const omittedCount = history.length - (head.length + tail.length);
-        const contextNotice: Turn[number] = {
-          role: "assistant",
-          content: `*[Earlier conversation turns (${omittedCount} messages) summarized for active context management. Core project memory and recent turns preserved.]*`,
-        };
-        managedHistory = [...head, contextNotice, ...tail];
+      // Layer A: Intelligent token-budgeted context management with incremental summarization & historical retrieval
+      const memoryReserve = estimateTokens(
+        [
+          contextPkg.summaryContext,
+          contextPkg.projectContext,
+          ...(contextPkg.rankedMemories || []).map((m) => m.content),
+          ...(contextPkg.knowledgePassages || []).map((k) => k.text),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      );
+      const assembledCtx = buildIntelligentChatContext({
+        history,
+        modelId: prefs.model,
+        memoryContextTokens: memoryReserve,
+        existingSummary: conv.data?.contextSummary ?? null,
+      });
+      setContextTelemetry(assembledCtx.telemetry);
+      setStopReason('complete');
+      if (assembledCtx.updatedSummary && assembledCtx.updatedSummary !== conv.data?.contextSummary) {
+        void repository.saveConversationContextSummary(cid, assembledCtx.updatedSummary).catch(() => {});
       }
+      const managedHistory = assembledCtx.messages;
 
       const job = modelClient.submitJob({
         kind: "chat",
@@ -414,12 +432,35 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       }
       retryRef.current = null;
     } catch (e) {
-      if (ac.signal.aborted && streamRef.current.trim()) {
-        const partial = `${streamRef.current.trim()}\n\n*[Response generation was stopped by user]*`;
+      const rawMessage = e instanceof Error ? e.message : String(e || '');
+      const reason = ac.signal.aborted
+        ? 'cancelled'
+        : /429|rate.?limit|quota/i.test(rawMessage)
+          ? 'rate_limit'
+          : /network|fetch|offline|timeout/i.test(rawMessage)
+            ? 'network'
+            : 'error';
+      setStopReason(reason);
+      if (streamRef.current.trim()) {
+        const note =
+          reason === 'cancelled'
+            ? '*[Response generation was stopped by user]*'
+            : reason === 'rate_limit'
+              ? '*[Response paused: provider rate limit reached]*'
+              : '*[Response interrupted due to network/upstream error]*';
+        const partial = `${streamRef.current.trim()}\n\n${note}`;
         void repository.addMessage(cid, partial, 'assistant');
         streamRef.current = '';
       }
-      setError(ac.signal.aborted ? 'Generation stopped. Partial response preserved.' : errMsg(e, 'The model request failed.'));
+      setError(
+        reason === 'cancelled'
+          ? 'Generation stopped. Partial response preserved.'
+          : reason === 'rate_limit'
+            ? 'Provider rate limit or quota reached. Wait briefly before retrying.'
+            : reason === 'network'
+              ? 'Network connection interrupted. Partial response preserved if received.'
+              : errMsg(e, 'The model request failed.')
+      );
     }
     finally {
       if (rafRef.current !== null) {
@@ -854,14 +895,15 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                     {m.role === 'assistant' && i === list.length - 1 && (
                       <button
                         type="button"
-                        disabled={!available || busy}
-                        title="Continue generation from where it stopped"
+                        disabled={!available || busy || stopReason === 'rate_limit'}
+                        title={stopReason === 'rate_limit' ? 'Wait for rate limit before continuing' : 'Continue generation from where it stopped'}
                         aria-label="Continue generation"
                         data-testid={`button-continue-generation`}
                         onClick={() => {
+                          const continuationPrompt = buildContinuationPrompt(m.content);
                           const history: Turn = [
                             ...list.map((x) => ({ role: x.role, content: x.content })),
-                            { role: 'user', content: 'Please continue from where you left off.' }
+                            { role: 'user', content: continuationPrompt }
                           ];
                           const go = async () => {
                             void run(id!, history);
@@ -942,6 +984,22 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           <div className={`chat-composer-wrap mx-auto ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
             {id && !available && <p className="chat-model-footnote" data-testid="status-model-local-only">Selected model unavailable. New messages are saved locally and not sent.</p>}
             {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
+            {contextTelemetry && (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500" data-testid="chat-context-telemetry">
+                <span>
+                  Model: <strong className="text-slate-300">{prefs.model}</strong> · Context:{' '}
+                  <strong className="text-slate-300">
+                    {contextTelemetry.estimatedInputTokens.toLocaleString()} / {contextTelemetry.contextWindowTokens.toLocaleString()} tok
+                  </strong>{' '}
+                  ({Math.round(contextTelemetry.utilizationRatio * 100)}%)
+                  {contextTelemetry.summarizedMessages > 0 && ` · Summarized: ${contextTelemetry.summarizedMessages}`}
+                  {contextTelemetry.retrievedHistoricalMessages > 0 && ` · Recalled: ${contextTelemetry.retrievedHistoricalMessages}`}
+                </span>
+                {stopReason !== 'complete' && (
+                  <span className="text-amber-300/90">Stopped: {stopReason}</span>
+                )}
+              </div>
+            )}
             <div className="chat-composer flex flex-col p-2.5 sm:p-2 rounded-2xl relative shadow-xl" data-testid="chat-composer">
               {/* TOP: Full-width Textarea */}
               <div className="w-full flex-1 min-h-[44px]">

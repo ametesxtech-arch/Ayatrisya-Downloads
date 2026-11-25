@@ -127,6 +127,20 @@ export class LocalRepository {
     const owner = this.ownerId;
     return (await (await this.db()).getAllFromIndex("messages", "conversation", [owner, conversationId])).sort((a: Message,b: Message) => a.createdAt.localeCompare(b.createdAt));
   }
+  async listMessagesPage(conversationId: string, options: { limit?: number; offset?: number; search?: string } = {}): Promise<{ items: Message[]; total: number }> {
+    const all = await this.getMessages(conversationId);
+    const q = (options.search ?? "").trim().toLowerCase();
+    const filtered = q ? all.filter((m) => m.content.toLowerCase().includes(q)) : all;
+    const total = filtered.length;
+    const limit = Math.max(1, options.limit ?? 100);
+    const offset = Math.max(0, options.offset ?? Math.max(0, total - limit));
+    return { items: filtered.slice(offset, offset + limit), total };
+  }
+  async saveConversationContextSummary(conversationId: string, summary: Conversation["contextSummary"]): Promise<void> {
+    const conv = await this.get<Conversation>("conversations", conversationId);
+    if (!conv) return;
+    await this.put("conversations", { ...conv, contextSummary: summary ?? null } as Conversation);
+  }
   async addMessage(conversationId: string, content: string, role: "user" | "assistant" = "user", attachmentIds: string[] = []): Promise<Message> {
     if (content.length > 100000 || (!content.trim() && !attachmentIds.length)) throw new Error("Enter a message of up to 100,000 characters.");
     return operations.atomic(this,["conversations","messages","attachments"],async(tx,owner)=>{

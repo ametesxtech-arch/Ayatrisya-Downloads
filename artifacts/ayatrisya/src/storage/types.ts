@@ -28,6 +28,16 @@ export interface BaseRecord {
   createdAt: string;
   updatedAt: string;
 }
+export interface ConversationContextSummaryRecord {
+  version: 1;
+  summarizedUpToIndex: number;
+  topics: string[];
+  decisions: string[];
+  unresolvedQuestions: string[];
+  summaryText: string;
+  updatedAt: number;
+}
+
 export interface Conversation extends BaseRecord {
   title: string;
   pinned: boolean;
@@ -36,6 +46,7 @@ export interface Conversation extends BaseRecord {
   autoTitled?: boolean;
   manualTitle?: boolean;
   projectId?: string | null;
+  contextSummary?: ConversationContextSummaryRecord | null;
 }
 export interface ConversationOptions extends ListOptions {
   archived?: boolean; pinned?: boolean; sort?: "newest" | "oldest" | "title"; pinnedFirst?: boolean;
