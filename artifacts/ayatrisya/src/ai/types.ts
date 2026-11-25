@@ -3,12 +3,25 @@ export interface ModelCapability {
   id:ModelId; label:string; available:boolean; reason:string;
   streaming:boolean; attachments:boolean; modalities:string[];
 }
+export interface VideoFrameAttachment {
+  timestampSec: number;
+  timestampLabel: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface MessageAttachment {
   name: string;
   mimeType: string;
   dataBase64?: string;
   textContent?: string;
   size?: number;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  thumbnailDataUrl?: string;
+  samplingNote?: string;
+  frames?: VideoFrameAttachment[];
 }
 export interface ModelMessage {
   role: "user" | "assistant";
@@ -25,6 +38,17 @@ export type ActivityState =
   | "synthesizing"
   | "generating"
   | "building"
+  | "receiving_attachment"
+  | "validating_attachment"
+  | "inspecting_image"
+  | "preparing_image"
+  | "analyzing_image"
+  | "inspecting_video"
+  | "extracting_video_frames"
+  | "analyzing_video"
+  | "processing_audio"
+  | "reading_document"
+  | "synthesizing_multimodal_response"
   | "completed"
   | "failed"
   | "cancelled";

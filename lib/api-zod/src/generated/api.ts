@@ -58,7 +58,17 @@ export const ModelChatAttachmentSchema = zod.object({
   "mimeType": zod.string().max(100),
   "dataBase64": zod.string().max(25000000).optional(),
   "textContent": zod.string().max(2000000).optional(),
-  "size": zod.number().max(25000000).optional()
+  "size": zod.number().max(25000000).optional(),
+  "width": zod.number().int().positive().max(32768).optional(),
+  "height": zod.number().int().positive().max(32768).optional(),
+  "durationSec": zod.number().nonnegative().max(86400).optional(),
+  "samplingNote": zod.string().max(1000).optional(),
+  "frames": zod.array(zod.object({
+    "timestampSec": zod.number().nonnegative(),
+    "timestampLabel": zod.string().max(32),
+    "mimeType": zod.string().max(64),
+    "dataBase64": zod.string().max(5000000)
+  })).max(12).optional()
 });
 
 export const sendModelChatBodyMessagesItemContentMax = 2000000;

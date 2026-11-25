@@ -19,12 +19,24 @@ export type DiagnosticPreference =
   | "gemini-only"
   | "cloudflare-only";
 
+export interface ChatAttachmentFrame {
+  timestampSec: number;
+  timestampLabel: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface ChatAttachment {
   name: string;
   mimeType: string;
   dataBase64?: string;
   textContent?: string;
   size?: number;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  samplingNote?: string;
+  frames?: ChatAttachmentFrame[];
 }
 
 export interface ChatMessage {

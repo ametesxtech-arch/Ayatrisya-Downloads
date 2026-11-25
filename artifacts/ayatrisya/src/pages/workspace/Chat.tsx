@@ -53,6 +53,7 @@ import {
   ACTIVITY_STATE_LABELS,
   useActivityStateMachine,
 } from '@/components/chat/ActivityIndicator';
+import { inspectAndPrepareAttachments } from '@/ai/multimodal-inspector';
 
 type Turn = Array<{ role: 'user' | 'assistant'; content: string; attachments?: MessageAttachment[] }>;
 
@@ -345,7 +346,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       setContextTelemetry(assembledCtx.telemetry);
       setStopReason('complete');
       if (assembledCtx.updatedSummary && assembledCtx.updatedSummary !== conv.data?.contextSummary) {
-        void repository.saveConversationContextSummary(cid, assembledCtx.updatedSummary).catch(() => {});
+        void repository.saveConversationContextSummary(cid, assembledCtx.updatedSummary).catch(() => { });
       }
       const managedHistory = assembledCtx.messages;
 
@@ -562,67 +563,33 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         cid = (await repository.createConversation(initialTitle, activeMode)).id;
       }
       const ids: string[] = [];
-      const msgAttachments: MessageAttachment[] = [];
-
       for (const f of files) {
         ids.push((await repository.addFile(f, null, cid)).id);
+      }
 
-        if (f.type.startsWith('image/')) {
-          try {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsDataURL(f);
-            });
-            const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-            msgAttachments.push({
-              name: f.name,
-              mimeType: f.type || 'image/jpeg',
-              dataBase64: base64,
-              size: f.size,
-            });
-          } catch { }
-        } else if (f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')) {
-          try {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsDataURL(f);
-            });
-            const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-            msgAttachments.push({
-              name: f.name,
-              mimeType: 'application/pdf',
-              dataBase64: base64,
-              size: f.size,
-            });
-          } catch { }
-        } else if (
-          f.type.startsWith('text/') ||
-          /\.(txt|md|csv|json|ts|tsx|js|jsx|py|html|css|yaml|yml|xml|sql|rs|go|c|cpp|h)$/i.test(f.name)
-        ) {
-          try {
-            const textContent = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsText(f);
-            });
-            msgAttachments.push({
-              name: f.name,
-              mimeType: f.type || 'text/plain',
-              textContent,
-              size: f.size,
-            });
-          } catch { }
-        } else {
-          msgAttachments.push({
-            name: f.name,
-            mimeType: f.type || 'application/octet-stream',
-            size: f.size,
+      let msgAttachments: MessageAttachment[] = [];
+      if (files.length > 0) {
+        activityMachine.reset();
+        const inspectAc = new AbortController();
+        abortRef.current = inspectAc;
+        try {
+          msgAttachments = await inspectAndPrepareAttachments(files, {
+            signal: inspectAc.signal,
+            visionSupported: Boolean(cap?.attachments),
+            onActivity: activityMachine.dispatchActivity,
           });
+        } catch (inspectErr) {
+          const cancelled = inspectAc.signal.aborted;
+          const msg = cancelled ? 'Media inspection stopped.' : errMsg(inspectErr, 'Attachment could not be processed.');
+          activityMachine.dispatchActivity({
+            state: cancelled ? 'cancelled' : 'failed',
+            detail: msg,
+            timestamp: Date.now(),
+          });
+          setError(msg);
+          return;
+        } finally {
+          if (abortRef.current === inspectAc) abortRef.current = null;
         }
       }
 
@@ -712,12 +679,12 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                     title={`${mode.label} Mode: ${mode.desc}`}
                     data-testid={`mode-tab-${mode.id.toLowerCase()}`}
                     className={`shrink-0 whitespace-nowrap min-w-max flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 text-xs font-medium rounded-md transition-all ${isSelected
-                        ? mode.id === 'Savage'
-                          ? 'bg-rose-500/20 text-rose-300 shadow-sm border border-rose-500/30'
-                          : mode.id === 'Joke'
-                            ? 'bg-amber-500/20 text-amber-300 shadow-sm border border-amber-500/30'
-                            : 'bg-violet-500/20 text-violet-200 shadow-sm border border-violet-500/30'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-white/[.05]'
+                      ? mode.id === 'Savage'
+                        ? 'bg-rose-500/20 text-rose-300 shadow-sm border border-rose-500/30'
+                        : mode.id === 'Joke'
+                          ? 'bg-amber-500/20 text-amber-300 shadow-sm border border-amber-500/30'
+                          : 'bg-violet-500/20 text-violet-200 shadow-sm border border-violet-500/30'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-white/[.05]'
                       }`}
                   >
                     <Icon size={12} className={isSelected ? 'animate-pulse' : ''} />
@@ -806,213 +773,213 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
 
         <div ref={contentRef} className="chat-content w-full flex-1 min-h-0 overflow-y-auto px-3 pb-4 pt-3 sm:px-6 sm:pt-5">
           <div className={`mx-auto w-full ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
-          {id && msgs.loading && !msgs.data && <div className="space-y-7 pt-8" role="status" aria-label="Loading conversation"><Skeleton className="h-20 w-3/5" /><Skeleton className="ml-auto h-16 w-2/5" /><Skeleton className="h-24 w-4/5" /></div>}
-          {msgs.error && <LoadError message={msgs.error} retry={msgs.refresh} />}
-          {id && conv.data === undefined && !conv.loading && !conv.error && <Notice>This conversation was not found in this browser. <Link href="/workspace" className="underline">Start a new chat</Link>.</Notice>}
-          {(!id || (msgs.data && list.length === 0)) && <section className="chat-welcome reveal" aria-labelledby="welcome-title" data-testid="empty-chat-welcome">
-            <div className="flex flex-col items-center justify-center mb-6">
-              <LiquidOrbAgent
-                state={chatAgentState}
-                size={160}
-                onClick={openSts}
-                className="shadow-2xl transition-transform hover:scale-105"
-              />
-              <button
-                type="button"
-                onClick={openSts}
-                className="mt-3 flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[.04] px-3.5 py-1 text-xs text-slate-300 hover:bg-white/[.08] hover:text-white transition shadow-sm"
-              >
-                <Radio size={12} className="text-teal-400 animate-pulse" />
-                <span>Tap orb to speak · Voice STS</span>
-              </button>
-            </div>
-            <p className="chat-kicker"><span /> A space to think clearly</p>
-            <h2 id="welcome-title" className="display"><MotionText>{prefs.displayName ? `Good to see you, ${prefs.displayName}.` : 'Where should we start?'}</MotionText></h2>
-            <p className="chat-welcome-copy">Bring a question, a creative prompt, or a problem to solve. Current mode: <span className="font-semibold text-violet-300">{currentModeObj.label}</span> ({currentModeObj.desc}).</p>
-            {!available && <div className="chat-model-notice" data-testid="status-model-unavailable"><span className="chat-notice-indicator" aria-hidden /><div><b>{prefs.model === 'v1-fast' ? 'V1 Fast' : 'V2 Best Result'} is unavailable.</b><p>{cap?.reason ?? 'No model connection is configured for this deployment.'} You can still write and save {guest ? 'chats in this browser' : 'messages and drafts'}.{!guest && <> <Link href="/workspace/settings" className="underline" data-testid="link-model-settings">Review model status</Link> · <Link href="/workspace/models" className="underline font-semibold text-violet-300">Models & Engines setup</Link></>}</p></div></div>}
-            <div className="chat-starter-grid" aria-label="Prompt suggestions">{starters.map(({ label, prompt, icon: Icon }, index) => <button key={label} type="button" data-testid={`button-prompt-${index + 1}`} onClick={() => { setText(prompt); taRef.current?.focus(); }} className="chat-starter"><span className="chat-starter-icon"><Icon size={15} /></span><span>{label}</span><ArrowUpRight size={13} className="chat-starter-arrow" aria-hidden /></button>)}</div>
-          </section>}
-          <ul className="chat-message-list" aria-label="Conversation messages">
-            {list.map((m, i) => <li key={m.id} className={`chat-message chat-message-${m.role}`} data-testid={`message-${m.id}`}>
-              <div className="chat-message-inner">
-                <div className={`chat-avatar chat-avatar-${m.role}`} aria-hidden>{m.role === 'user' ? 'You' : <Sparkles size={15} />}</div>
-                <div className="chat-message-body">
-                  <div className="chat-message-label flex items-center gap-2">
-                    <span>{m.role === 'user' ? 'You' : 'Ayatrisya'}</span>
-                    <span className="text-[10px] font-normal text-slate-500" data-testid={`message-timestamp-${m.id}`}>
-                      {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  </div>
-                  {editing?.id === m.id ? <div className="w-full"><label className="sr-only" htmlFor="edit-msg">Edit message</label><textarea id="edit-msg" data-testid="input-edit-message" data-autofocus value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} className="chat-edit-area" />
-                    <div className="mt-2 flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setEditing(null)} data-testid="button-cancel-edit">Cancel</Button><Button onClick={async () => { try { await repository.editMessage(m.id, editing.text); setEditing(null); } catch (e) { notify(errMsg(e)); } }} data-testid="button-save-edit">Save edit</Button><Button disabled={!available || busy || !editing.text.trim()} title={available ? undefined : 'Resubmitting needs a connected model'} onClick={() => setResubmit({ m, text: editing.text })} data-testid="button-resubmit-edit">{available ? 'Save and resubmit' : 'Resubmit unavailable'}</Button></div></div>
-                    : <div className={m.role === 'user' ? 'chat-user-content' : 'chat-prose prose prose-invert prose-sm max-w-none'}>
-                      <MarkdownRenderer content={m.content} messageId={m.id} />
-
-                      {/* Render generated images and attachments */}
-                      {(m.attachmentIds?.length ?? 0) > 0 && <div className="mt-3 flex flex-col gap-2">
-                        {m.attachmentIds.map((a) => {
-                          const att = attMap.get(a);
-                          if (!att) return null;
-                          if (att.mimeType.startsWith('image/')) {
-                            const originatingPrompt = m.role === 'assistant' ? getPromptForAssistantMessage(i) : undefined;
-                            return (
-                              <ChatInlineImage
-                                key={a}
-                                attachment={att}
-                                promptText={originatingPrompt}
-                                onRegenerate={m.role === 'assistant' && originatingPrompt ? () => {
-                                  void executeImageGeneration(id || conv.data?.id || 'current', originatingPrompt);
-                                } : undefined}
-                                onRefine={(refinePrefix) => {
-                                  setText(refinePrefix);
-                                  taRef.current?.focus();
-                                }}
-                                notify={notify}
-                              />
-                            );
-                          }
-                          return <AttachmentChip key={a} attachment={att} />;
-                        })}
-                      </div>}
-                    </div>}
-                  <div className="chat-message-actions flex flex-wrap items-center gap-1.5 min-h-[36px] mt-2 mb-1 text-slate-400">
-                    {m.role === 'user' && lastUserUnanswered(m, i) && !busy && <span data-testid="status-not-sent">{available ? 'No reply recorded' : 'Saved locally, not sent to any model'}</span>}
-                    {m.role === 'assistant' && <MessageTtsButton content={m.content} messageId={m.id} />}
-
-                    {/* Instant Docx / PDF / Zip Export for any AI message in chat */}
-                    {m.role === 'assistant' && (
-                      <>
-                        <div className="hidden sm:flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
-                            className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                            title="Export as Word (.docx)"
-                            data-testid={`button-export-docx-${m.id}`}
-                          >
-                            <FileText size={12} className="text-blue-400 shrink-0" />
-                            <span>.docx</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
-                            className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                            title="Export as PDF"
-                            data-testid={`button-export-pdf-${m.id}`}
-                          >
-                            <FileText size={12} className="text-red-400 shrink-0" />
-                            <span>.pdf</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [
-                              { path: `response-${m.id.slice(0, 6)}.md`, data: m.content }
-                            ])}
-                            className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                            title="Export as .ZIP package"
-                            data-testid={`button-export-zip-${m.id}`}
-                          >
-                            <FileArchive size={12} className="text-amber-400 shrink-0" />
-                            <span>.zip</span>
-                          </button>
-                        </div>
-                        <div className="sm:hidden flex items-center shrink-0">
-                          <ActionMenu
-                            label="Export response"
-                            items={[
-                              { label: 'Export as Word (.docx)', onSelect: () => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
-                              { label: 'Export as PDF', onSelect: () => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
-                              { label: 'Export as .ZIP package', onSelect: () => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [{ path: `response-${m.id.slice(0, 6)}.md`, data: m.content }]) },
-                            ]}
-                          >
-                            <Download size={13} />
-                          </ActionMenu>
-                        </div>
-                      </>
-                    )}
-
-                    <IconButton label={copied === m.id ? 'Copied' : 'Copy message'} onClick={() => navigator.clipboard.writeText(m.content).then(() => { setCopied(m.id); window.setTimeout(() => setCopied(null), 1600); }, () => notify('Copy was blocked by the browser.'))} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-copy-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}</IconButton>
-                    {m.role === 'user' && <IconButton label="Edit message" onClick={() => setEditing({ id: m.id, text: m.content })} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-edit-message-${m.id}`}><Pencil size={13} /></IconButton>}
-                    {m.role === 'assistant' && i === list.length - 1 && m.content.trim().length > 0 && (
-                      <button
-                        type="button"
-                        disabled={!available || busy || stopReason === 'rate_limit'}
-                        title={stopReason === 'rate_limit' ? 'Wait for rate limit before continuing' : 'Continue generation from where it stopped'}
-                        aria-label="Continue generation"
-                        data-testid={`button-continue-generation`}
-                        onClick={() => {
-                          const continuationPrompt = buildContinuationPrompt(m.content);
-                          const history: Turn = [
-                            ...list.map((x) => ({ role: x.role, content: x.content })),
-                            { role: 'user', content: continuationPrompt }
-                          ];
-                          const go = async () => {
-                            void run(id!, history);
-                          };
-                          if (hasModelConsent() || consent) void go();
-                          else setAsk({ cid: id!, history, after: go });
-                        }}
-                        className="flex h-8 items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 text-[11px] font-medium text-teal-300 hover:bg-teal-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400/60 transition-colors disabled:opacity-40 shrink-0 whitespace-nowrap min-w-max"
-                      >
-                        <Play size={12} fill="currentColor" />
-                        <span>Continue</span>
-                      </button>
-                    )}
-                    {m.role === 'assistant' && i === list.length - 1 && <button type="button" disabled={!available || busy} title={available ? 'Regenerate this reply' : 'Regeneration needs a connected model'} aria-label={available ? 'Regenerate reply' : 'Regenerate unavailable: no model connected'} data-testid={`button-regenerate-${m.id}`} onClick={() => { const history: Turn = list.slice(0, i).map((x) => ({ role: x.role, content: x.content })); const go = async () => { try { await repository.deleteMessage(m.id); void run(id!, history); } catch (e) { notify(errMsg(e)); } }; if (hasModelConsent() || consent) void go(); else setAsk({ cid: id!, history, after: go }); }} className="grid size-8 place-items-center rounded-lg text-slate-400 hover:bg-white/[.07] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 transition-colors disabled:opacity-40 shrink-0"><RefreshCw size={13} /></button>}
-                    <IconButton label="Delete message" onClick={() => setDelMsg(m)} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-rose-400/60" data-testid={`button-delete-message-${m.id}`}><Trash2 size={13} /></IconButton>
-                  </div>
-                </div></div>
-            </li>)}
-            {streamFor === id && busy && (
-              <li className="chat-message chat-message-assistant" data-testid="status-generation">
+            {id && msgs.loading && !msgs.data && <div className="space-y-7 pt-8" role="status" aria-label="Loading conversation"><Skeleton className="h-20 w-3/5" /><Skeleton className="ml-auto h-16 w-2/5" /><Skeleton className="h-24 w-4/5" /></div>}
+            {msgs.error && <LoadError message={msgs.error} retry={msgs.refresh} />}
+            {id && conv.data === undefined && !conv.loading && !conv.error && <Notice>This conversation was not found in this browser. <Link href="/workspace" className="underline">Start a new chat</Link>.</Notice>}
+            {(!id || (msgs.data && list.length === 0)) && <section className="chat-welcome reveal" aria-labelledby="welcome-title" data-testid="empty-chat-welcome">
+              <div className="flex flex-col items-center justify-center mb-6">
+                <LiquidOrbAgent
+                  state={chatAgentState}
+                  size={160}
+                  onClick={openSts}
+                  className="shadow-2xl transition-transform hover:scale-105"
+                />
+                <button
+                  type="button"
+                  onClick={openSts}
+                  className="mt-3 flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[.04] px-3.5 py-1 text-xs text-slate-300 hover:bg-white/[.08] hover:text-white transition shadow-sm"
+                >
+                  <Radio size={12} className="text-teal-400 animate-pulse" />
+                  <span>Tap orb to speak · Voice STS</span>
+                </button>
+              </div>
+              <p className="chat-kicker"><span /> A space to think clearly</p>
+              <h2 id="welcome-title" className="display"><MotionText>{prefs.displayName ? `Good to see you, ${prefs.displayName}.` : 'Where should we start?'}</MotionText></h2>
+              <p className="chat-welcome-copy">Bring a question, a creative prompt, or a problem to solve. Current mode: <span className="font-semibold text-violet-300">{currentModeObj.label}</span> ({currentModeObj.desc}).</p>
+              {!available && <div className="chat-model-notice" data-testid="status-model-unavailable"><span className="chat-notice-indicator" aria-hidden /><div><b>{prefs.model === 'v1-fast' ? 'V1 Fast' : 'V2 Best Result'} is unavailable.</b><p>{cap?.reason ?? 'No model connection is configured for this deployment.'} You can still write and save {guest ? 'chats in this browser' : 'messages and drafts'}.{!guest && <> <Link href="/workspace/settings" className="underline" data-testid="link-model-settings">Review model status</Link> · <Link href="/workspace/models" className="underline font-semibold text-violet-300">Models & Engines setup</Link></>}</p></div></div>}
+              <div className="chat-starter-grid" aria-label="Prompt suggestions">{starters.map(({ label, prompt, icon: Icon }, index) => <button key={label} type="button" data-testid={`button-prompt-${index + 1}`} onClick={() => { setText(prompt); taRef.current?.focus(); }} className="chat-starter"><span className="chat-starter-icon"><Icon size={15} /></span><span>{label}</span><ArrowUpRight size={13} className="chat-starter-arrow" aria-hidden /></button>)}</div>
+            </section>}
+            <ul className="chat-message-list" aria-label="Conversation messages">
+              {list.map((m, i) => <li key={m.id} className={`chat-message chat-message-${m.role}`} data-testid={`message-${m.id}`}>
                 <div className="chat-message-inner">
-                  <div className="chat-avatar chat-avatar-assistant" aria-hidden><Sparkles size={15} /></div>
+                  <div className={`chat-avatar chat-avatar-${m.role}`} aria-hidden>{m.role === 'user' ? 'You' : <Sparkles size={15} />}</div>
                   <div className="chat-message-body">
                     <div className="chat-message-label flex items-center gap-2">
-                      <span>Ayatrisya</span>
-                      <span className="text-[10px] text-teal-400 font-medium">
-                        {ACTIVITY_STATE_LABELS[activityMachine.snapshot.state] || 'Thinking'}
+                      <span>{m.role === 'user' ? 'You' : 'Ayatrisya'}</span>
+                      <span className="text-[10px] font-normal text-slate-500" data-testid={`message-timestamp-${m.id}`}>
+                        {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
+                    {editing?.id === m.id ? <div className="w-full"><label className="sr-only" htmlFor="edit-msg">Edit message</label><textarea id="edit-msg" data-testid="input-edit-message" data-autofocus value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} className="chat-edit-area" />
+                      <div className="mt-2 flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setEditing(null)} data-testid="button-cancel-edit">Cancel</Button><Button onClick={async () => { try { await repository.editMessage(m.id, editing.text); setEditing(null); } catch (e) { notify(errMsg(e)); } }} data-testid="button-save-edit">Save edit</Button><Button disabled={!available || busy || !editing.text.trim()} title={available ? undefined : 'Resubmitting needs a connected model'} onClick={() => setResubmit({ m, text: editing.text })} data-testid="button-resubmit-edit">{available ? 'Save and resubmit' : 'Resubmit unavailable'}</Button></div></div>
+                      : <div className={m.role === 'user' ? 'chat-user-content' : 'chat-prose prose prose-invert prose-sm max-w-none'}>
+                        <MarkdownRenderer content={m.content} messageId={m.id} />
+
+                        {/* Render generated images and attachments */}
+                        {(m.attachmentIds?.length ?? 0) > 0 && <div className="mt-3 flex flex-col gap-2">
+                          {m.attachmentIds.map((a) => {
+                            const att = attMap.get(a);
+                            if (!att) return null;
+                            if (att.mimeType.startsWith('image/')) {
+                              const originatingPrompt = m.role === 'assistant' ? getPromptForAssistantMessage(i) : undefined;
+                              return (
+                                <ChatInlineImage
+                                  key={a}
+                                  attachment={att}
+                                  promptText={originatingPrompt}
+                                  onRegenerate={m.role === 'assistant' && originatingPrompt ? () => {
+                                    void executeImageGeneration(id || conv.data?.id || 'current', originatingPrompt);
+                                  } : undefined}
+                                  onRefine={(refinePrefix) => {
+                                    setText(refinePrefix);
+                                    taRef.current?.focus();
+                                  }}
+                                  notify={notify}
+                                />
+                              );
+                            }
+                            return <AttachmentChip key={a} attachment={att} />;
+                          })}
+                        </div>}
+                      </div>}
+                    <div className="chat-message-actions flex flex-wrap items-center gap-1.5 min-h-[36px] mt-2 mb-1 text-slate-400">
+                      {m.role === 'user' && lastUserUnanswered(m, i) && !busy && <span data-testid="status-not-sent">{available ? 'No reply recorded' : 'Saved locally, not sent to any model'}</span>}
+                      {m.role === 'assistant' && <MessageTtsButton content={m.content} messageId={m.id} />}
+
+                      {/* Instant Docx / PDF / Zip Export for any AI message in chat */}
+                      {m.role === 'assistant' && (
+                        <>
+                          <div className="hidden sm:flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
+                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
+                              title="Export as Word (.docx)"
+                              data-testid={`button-export-docx-${m.id}`}
+                            >
+                              <FileText size={12} className="text-blue-400 shrink-0" />
+                              <span>.docx</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
+                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
+                              title="Export as PDF"
+                              data-testid={`button-export-pdf-${m.id}`}
+                            >
+                              <FileText size={12} className="text-red-400 shrink-0" />
+                              <span>.pdf</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [
+                                { path: `response-${m.id.slice(0, 6)}.md`, data: m.content }
+                              ])}
+                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
+                              title="Export as .ZIP package"
+                              data-testid={`button-export-zip-${m.id}`}
+                            >
+                              <FileArchive size={12} className="text-amber-400 shrink-0" />
+                              <span>.zip</span>
+                            </button>
+                          </div>
+                          <div className="sm:hidden flex items-center shrink-0">
+                            <ActionMenu
+                              label="Export response"
+                              items={[
+                                { label: 'Export as Word (.docx)', onSelect: () => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
+                                { label: 'Export as PDF', onSelect: () => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
+                                { label: 'Export as .ZIP package', onSelect: () => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [{ path: `response-${m.id.slice(0, 6)}.md`, data: m.content }]) },
+                              ]}
+                            >
+                              <Download size={13} />
+                            </ActionMenu>
+                          </div>
+                        </>
+                      )}
+
+                      <IconButton label={copied === m.id ? 'Copied' : 'Copy message'} onClick={() => navigator.clipboard.writeText(m.content).then(() => { setCopied(m.id); window.setTimeout(() => setCopied(null), 1600); }, () => notify('Copy was blocked by the browser.'))} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-copy-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}</IconButton>
+                      {m.role === 'user' && <IconButton label="Edit message" onClick={() => setEditing({ id: m.id, text: m.content })} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-edit-message-${m.id}`}><Pencil size={13} /></IconButton>}
+                      {m.role === 'assistant' && i === list.length - 1 && m.content.trim().length > 0 && (
+                        <button
+                          type="button"
+                          disabled={!available || busy || stopReason === 'rate_limit'}
+                          title={stopReason === 'rate_limit' ? 'Wait for rate limit before continuing' : 'Continue generation from where it stopped'}
+                          aria-label="Continue generation"
+                          data-testid={`button-continue-generation`}
+                          onClick={() => {
+                            const continuationPrompt = buildContinuationPrompt(m.content);
+                            const history: Turn = [
+                              ...list.map((x) => ({ role: x.role, content: x.content })),
+                              { role: 'user', content: continuationPrompt }
+                            ];
+                            const go = async () => {
+                              void run(id!, history);
+                            };
+                            if (hasModelConsent() || consent) void go();
+                            else setAsk({ cid: id!, history, after: go });
+                          }}
+                          className="flex h-8 items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 text-[11px] font-medium text-teal-300 hover:bg-teal-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400/60 transition-colors disabled:opacity-40 shrink-0 whitespace-nowrap min-w-max"
+                        >
+                          <Play size={12} fill="currentColor" />
+                          <span>Continue</span>
+                        </button>
+                      )}
+                      {m.role === 'assistant' && i === list.length - 1 && <button type="button" disabled={!available || busy} title={available ? 'Regenerate this reply' : 'Regeneration needs a connected model'} aria-label={available ? 'Regenerate reply' : 'Regenerate unavailable: no model connected'} data-testid={`button-regenerate-${m.id}`} onClick={() => { const history: Turn = list.slice(0, i).map((x) => ({ role: x.role, content: x.content })); const go = async () => { try { await repository.deleteMessage(m.id); void run(id!, history); } catch (e) { notify(errMsg(e)); } }; if (hasModelConsent() || consent) void go(); else setAsk({ cid: id!, history, after: go }); }} className="grid size-8 place-items-center rounded-lg text-slate-400 hover:bg-white/[.07] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 transition-colors disabled:opacity-40 shrink-0"><RefreshCw size={13} /></button>}
+                      <IconButton label="Delete message" onClick={() => setDelMsg(m)} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-rose-400/60" data-testid={`button-delete-message-${m.id}`}><Trash2 size={13} /></IconButton>
+                    </div>
+                  </div></div>
+              </li>)}
+              {streamFor === id && busy && (
+                <li className="chat-message chat-message-assistant" data-testid="status-generation">
+                  <div className="chat-message-inner">
+                    <div className="chat-avatar chat-avatar-assistant" aria-hidden><Sparkles size={15} /></div>
+                    <div className="chat-message-body">
+                      <div className="chat-message-label flex items-center gap-2">
+                        <span>Ayatrisya</span>
+                        <span className="text-[10px] text-teal-400 font-medium">
+                          {ACTIVITY_STATE_LABELS[activityMachine.snapshot.state] || 'Thinking'}
+                        </span>
+                      </div>
+                      <ActivityIndicator
+                        snapshot={activityMachine.snapshot}
+                        reducedMotion={prefs.reducedMotion}
+                        animationIntensity={prefs.animationIntensity}
+                      />
+                      {stream && (
+                        <div className="chat-prose prose prose-invert prose-sm max-w-none" aria-live="polite">
+                          <MarkdownRenderer content={stream} messageId="streaming" isStreaming={busy} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              )}
+              {!busy &&
+                activityMachine.snapshot.state !== 'idle' &&
+                (activityMachine.snapshot.state === 'failed' ||
+                  activityMachine.snapshot.state === 'cancelled' ||
+                  (activityMachine.snapshot.state === 'completed' && activityMachine.snapshot.history.length > 0)) && (
+                  <li className="chat-message" data-testid="status-activity-summary">
                     <ActivityIndicator
                       snapshot={activityMachine.snapshot}
                       reducedMotion={prefs.reducedMotion}
                       animationIntensity={prefs.animationIntensity}
-                    />
-                    {stream && (
-                      <div className="chat-prose prose prose-invert prose-sm max-w-none" aria-live="polite">
-                        <MarkdownRenderer content={stream} messageId="streaming" isStreaming={busy} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </li>
-            )}
-            {!busy &&
-              activityMachine.snapshot.state !== 'idle' &&
-              (activityMachine.snapshot.state === 'failed' ||
-                activityMachine.snapshot.state === 'cancelled' ||
-                (activityMachine.snapshot.state === 'completed' && activityMachine.snapshot.history.length > 0)) && (
-                <li className="chat-message" data-testid="status-activity-summary">
-                  <ActivityIndicator
-                    snapshot={activityMachine.snapshot}
-                    reducedMotion={prefs.reducedMotion}
-                    animationIntensity={prefs.animationIntensity}
-                    onRetry={
-                      retryRef.current
-                        ? () =>
+                      onRetry={
+                        retryRef.current
+                          ? () =>
                             retryRef.current &&
                             ((hasModelConsent() || consent)
                               ? void run(retryRef.current.cid, retryRef.current.history)
                               : setAsk(retryRef.current))
-                        : undefined
-                    }
-                  />
-                </li>
-              )}
-          </ul>
-          {error && <div role="alert" className="chat-error" data-testid="status-chat-error"><span>{error}</span>{retryRef.current && !busy && <Button variant="outline" onClick={() => retryRef.current && ((hasModelConsent() || consent) ? void run(retryRef.current.cid, retryRef.current.history) : setAsk(retryRef.current))} data-testid="button-retry">Retry</Button>}</div>}
-          <div ref={endRef} />
+                          : undefined
+                      }
+                    />
+                  </li>
+                )}
+            </ul>
+            {error && <div role="alert" className="chat-error" data-testid="status-chat-error"><span>{error}</span>{retryRef.current && !busy && <Button variant="outline" onClick={() => retryRef.current && ((hasModelConsent() || consent) ? void run(retryRef.current.cid, retryRef.current.history) : setAsk(retryRef.current))} data-testid="button-retry">Retry</Button>}</div>}
+            <div ref={endRef} />
           </div>
           {!atBottom && (
             <button

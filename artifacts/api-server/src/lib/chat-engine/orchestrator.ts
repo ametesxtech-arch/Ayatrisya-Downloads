@@ -300,6 +300,7 @@ export class ChatProviderOrchestrator {
         mode: parsedChatData.mode,
         stream: parsedChatData.stream,
         conversationId: (req.body as any)?.conversationId,
+        attachments: parsedChatData.attachments,
         personalization: (req.body as any)?.personalization,
         onActivity: (ev) => activityHistory.push(ev),
       }));
@@ -410,6 +411,7 @@ export class ChatProviderOrchestrator {
         mode: parsedChatData.mode,
         stream: parsedChatData.stream,
         conversationId: (req.body as any)?.conversationId,
+        attachments: parsedChatData.attachments,
         personalization: (req.body as any)?.personalization,
         onActivity: (ev) => writeStreamChunk({ activity: ev }),
       }));

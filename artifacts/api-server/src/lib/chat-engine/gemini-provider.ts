@@ -152,6 +152,35 @@ ${augmentedSystemPrompt || ""}`;
         const name = att.name || "attachment";
 
         if (mime.startsWith("image/") && att.dataBase64) {
+          if (att.width && att.height) {
+            attachedTextDocs += `\n[Image attachment: ${name} (${att.width}x${att.height}, ${mime})]`;
+          }
+          parts.push({
+            inlineData: {
+              mimeType: mime,
+              data: att.dataBase64.replace(/^data:[^;]+;base64,/, ""),
+            },
+          });
+        } else if (mime.startsWith("video/") && att.frames && att.frames.length > 0) {
+          attachedTextDocs += `\n[Video attachment: ${name}${att.durationSec ? `, duration ${att.durationSec.toFixed(1)}s` : ""}${att.samplingNote ? ` — ${att.samplingNote}` : ""}]`;
+          for (const frame of att.frames) {
+            parts.push({ text: `[Video frame from ${name} at ${frame.timestampLabel}]` });
+            parts.push({
+              inlineData: {
+                mimeType: frame.mimeType || "image/jpeg",
+                data: frame.dataBase64.replace(/^data:[^;]+;base64,/, ""),
+              },
+            });
+          }
+        } else if (mime.startsWith("video/") && att.dataBase64) {
+          parts.push({
+            inlineData: {
+              mimeType: mime,
+              data: att.dataBase64.replace(/^data:[^;]+;base64,/, ""),
+            },
+          });
+        } else if (mime.startsWith("audio/") && att.dataBase64) {
+          attachedTextDocs += `\n[Audio attachment: ${name}${att.durationSec ? ` (${att.durationSec.toFixed(1)}s)` : ""}]`;
           parts.push({
             inlineData: {
               mimeType: mime,

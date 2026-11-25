@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AudioLines,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
   FileText,
+  Film,
   Globe,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  Orbit,
   Slash,
   Sparkles,
+  UploadCloud,
 } from 'lucide-react';
 import type { ActivityEvent, ActivityState } from '@/ai/types';
 
@@ -23,6 +28,17 @@ export const ACTIVITY_STATE_LABELS: Record<ActivityState, string> = {
   synthesizing: 'Synthesizing response',
   generating: 'Writing response',
   building: 'Building your project',
+  receiving_attachment: 'Receiving media',
+  validating_attachment: 'Validating media',
+  inspecting_image: 'Inspecting image',
+  preparing_image: 'Preparing image preview',
+  analyzing_image: 'Analyzing image',
+  inspecting_video: 'Inspecting video',
+  extracting_video_frames: 'Extracting frames',
+  analyzing_video: 'Analyzing video',
+  processing_audio: 'Processing audio',
+  reading_document: 'Reading document',
+  synthesizing_multimodal_response: 'Combining information',
   completed: 'Completed',
   failed: 'Failed',
   cancelled: 'Cancelled',
@@ -215,10 +231,61 @@ function ActivityGlyph({
       );
 
     case 'reading_sources':
+    case 'reading_document':
       return (
         <span className={`activity-glyph activity-glyph-reading ${animClass}`} aria-hidden="true">
           <FileText size={14} className="relative z-10" />
           {!reducedMotion && !paused && <span className="activity-doc-scan" />}
+        </span>
+      );
+
+    case 'receiving_attachment':
+    case 'validating_attachment':
+      return (
+        <span className={`activity-glyph activity-glyph-thinking ${animClass}`} aria-hidden="true">
+          <UploadCloud size={14} className="relative z-10" />
+        </span>
+      );
+
+    case 'inspecting_image':
+    case 'preparing_image':
+    case 'analyzing_image':
+      return (
+        <span className={`activity-glyph activity-glyph-image ${animClass}`} aria-hidden="true">
+          <ImageIcon size={14} className="relative z-10" />
+          {!reducedMotion && !paused && <span className="activity-image-scan" />}
+        </span>
+      );
+
+    case 'inspecting_video':
+    case 'extracting_video_frames':
+    case 'analyzing_video':
+      return (
+        <span className={`activity-glyph activity-glyph-video ${animClass}`} aria-hidden="true">
+          <Film size={14} className="relative z-10" />
+          {!reducedMotion && !paused && <span className="activity-video-strip" />}
+        </span>
+      );
+
+    case 'processing_audio':
+      return (
+        <span className={`activity-glyph activity-glyph-audio ${animClass}`} aria-hidden="true">
+          {!reducedMotion && !paused ? (
+            <span className="activity-waveform" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          ) : (
+            <AudioLines size={14} />
+          )}
+        </span>
+      );
+
+    case 'synthesizing_multimodal_response':
+      return (
+        <span className={`activity-glyph activity-glyph-multimodal ${animClass}`} aria-hidden="true">
+          <Orbit size={14} className="relative z-10" />
         </span>
       );
 

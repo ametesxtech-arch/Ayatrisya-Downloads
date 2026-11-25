@@ -771,7 +771,8 @@ export class AyatrisyaModelClient implements ModelTransport {
     const abort=()=>this.generation?.abort(); options.signal?.addEventListener("abort",abort,{once:true});
     if(options.signal?.aborted)abort();
     try {
-      const {response,dispose}=await this.request("/chat",{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json, application/x-ndjson, text/event-stream"},body:JSON.stringify({messages,model:options.model,mode:options.mode,stream:capability.streaming,attachments:options.attachments})},this.generation.signal,"chat");
+      const sanitizedAttachments = options.attachments?.map(({ thumbnailDataUrl: _thumb, ...rest }) => rest);
+      const {response,dispose}=await this.request("/chat",{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json, application/x-ndjson, text/event-stream"},body:JSON.stringify({messages,model:options.model,mode:options.mode,stream:capability.streaming,attachments:sanitizedAttachments})},this.generation.signal,"chat");
       try {
         const type = response.headers.get("content-type") ?? "";
         let finalText = "";
@@ -789,7 +790,12 @@ export class AyatrisyaModelClient implements ModelTransport {
               error:z.string().optional(),
               done:z.boolean().optional(),
               activity:z.object({
-                state:z.enum(["idle","queued","thinking","searching","reading_sources","synthesizing","generating","building","completed","failed","cancelled"]),
+                state:z.enum([
+                  "idle","queued","thinking","searching","reading_sources","synthesizing","generating","building",
+                  "receiving_attachment","validating_attachment","inspecting_image","preparing_image","analyzing_image",
+                  "inspecting_video","extracting_video_frames","analyzing_video","processing_audio","reading_document",
+                  "synthesizing_multimodal_response","completed","failed","cancelled"
+                ]),
                 detail:z.string().optional(),
                 label:z.string().optional(),
                 timestamp:z.number().optional(),
