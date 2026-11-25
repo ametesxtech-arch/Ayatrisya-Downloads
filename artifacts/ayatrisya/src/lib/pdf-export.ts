@@ -19,6 +19,16 @@ function escapePdfText(text: string): string {
     .replace(/\)/g, '\\)');
 }
 
+function stripInlineMarkdownForPdf(text: string): string {
+  return text
+    .replace(/!?\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    .replace(/`([^`]+)`/g, '$1');
+}
+
 /**
  * Wraps text into lines that do not exceed approx maxCharsPerLine.
  */
@@ -95,7 +105,7 @@ export function generatePdfDocument(content: string, options: PDFExportOptions):
     if (line.startsWith('|') && line.endsWith('|')) {
       if (!inTable) {
         inTable = true;
-        tableHeaderCols = line.slice(1, -1).split('|').map((c) => c.trim());
+        tableHeaderCols = line.slice(1, -1).split('|').map((c) => stripInlineMarkdownForPdf(c.trim()));
         layoutItems.push({
           type: 'table-row',
           cells: tableHeaderCols,
@@ -109,7 +119,7 @@ export function generatePdfDocument(content: string, options: PDFExportOptions):
           height: 4,
         });
       } else {
-        const cells = line.slice(1, -1).split('|').map((c) => c.trim());
+        const cells = line.slice(1, -1).split('|').map((c) => stripInlineMarkdownForPdf(c.trim()));
         layoutItems.push({
           type: 'table-row',
           cells,
@@ -128,11 +138,25 @@ export function generatePdfDocument(content: string, options: PDFExportOptions):
       continue;
     }
 
+    // Fenced code blocks
+    if (line.startsWith('```')) {
+      i++;
+      while (i < rawLines.length && !rawLines[i].trim().startsWith('```')) {
+        const codeWrapped = wrapText(rawLines[i], maxCharsPerLine - 4);
+        for (const cw of codeWrapped) {
+          layoutItems.push({ type: 'paragraph', text: `  ${cw}`, height: 13 });
+        }
+        i++;
+      }
+      layoutItems.push({ type: 'spacer', height: 6 });
+      continue;
+    }
+
     // Callout
     if (/^>\s*\[!(NOTE|TIP|WARNING|IMPORTANT)\]/i.test(line)) {
       const match = line.match(/^>\s*\[!(NOTE|TIP|WARNING|IMPORTANT)\]\s*(.*)$/i);
       const tag = match ? match[1].toUpperCase() : 'NOTE';
-      const text = match && match[2] ? match[2] : '';
+      const text = stripInlineMarkdownForPdf(match && match[2] ? match[2] : '');
       const wrapped = wrapText(`[${tag}] ${text}`, maxCharsPerLine - 4);
       for (const w of wrapped) {
         layoutItems.push({
@@ -144,27 +168,25 @@ export function generatePdfDocument(content: string, options: PDFExportOptions):
       continue;
     }
 
-    // Headings
-    if (line.startsWith('# ')) {
+    // Headings H1-H6
+    const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      const hText = stripInlineMarkdownForPdf(hMatch[2].trim());
       layoutItems.push({
-        type: 'heading1',
-        text: line.slice(2).trim(),
-        height: 28,
+        type: lvl === 1 ? 'heading1' : lvl === 2 ? 'heading2' : 'heading3',
+        text: hText,
+        height: lvl === 1 ? 28 : lvl === 2 ? 22 : 18,
       });
-    } else if (line.startsWith('## ')) {
-      layoutItems.push({
-        type: 'heading2',
-        text: line.slice(3).trim(),
-        height: 22,
-      });
-    } else if (line.startsWith('### ')) {
-      layoutItems.push({
-        type: 'heading3',
-        text: line.slice(4).trim(),
-        height: 18,
-      });
+    } else if (line === '---' || line === '***' || line === '___') {
+      layoutItems.push({ type: 'spacer', height: 12 });
+    } else if (line.startsWith('> ')) {
+      const wrapped = wrapText(stripInlineMarkdownForPdf(line.slice(2).trim()), maxCharsPerLine - 4);
+      for (const w of wrapped) {
+        layoutItems.push({ type: 'callout', text: w, height: 15 });
+      }
     } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      const wrapped = wrapText(line.slice(2).trim(), maxCharsPerLine - 4);
+      const wrapped = wrapText(stripInlineMarkdownForPdf(line.slice(2).trim()), maxCharsPerLine - 4);
       for (let j = 0; j < wrapped.length; j++) {
         layoutItems.push({
           type: 'bullet',
@@ -172,8 +194,20 @@ export function generatePdfDocument(content: string, options: PDFExportOptions):
           height: 14,
         });
       }
+    } else if (/^\d+\.\s+/.test(line)) {
+      const om = line.match(/^(\d+)\.\s+(.+)$/);
+      const num = om ? om[1] : '1';
+      const bodyTxt = stripInlineMarkdownForPdf(om ? om[2] : line);
+      const wrapped = wrapText(bodyTxt, maxCharsPerLine - 4);
+      for (let j = 0; j < wrapped.length; j++) {
+        layoutItems.push({
+          type: 'bullet',
+          text: (j === 0 ? `${num}. ` : '   ') + wrapped[j],
+          height: 14,
+        });
+      }
     } else {
-      const wrapped = wrapText(line, maxCharsPerLine);
+      const wrapped = wrapText(stripInlineMarkdownForPdf(line), maxCharsPerLine);
       for (const w of wrapped) {
         layoutItems.push({
           type: 'paragraph',

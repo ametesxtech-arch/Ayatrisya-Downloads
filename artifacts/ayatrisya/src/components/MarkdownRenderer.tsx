@@ -823,6 +823,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false, errorColor: '#fca5a5' }]]}
+          urlTransform={(url) => (isSafeUrl(url) ? url : '')}
           components={mdComponents}
         >
           {normalized}

@@ -51,12 +51,21 @@ export interface Conversation extends BaseRecord {
 export interface ConversationOptions extends ListOptions {
   archived?: boolean; pinned?: boolean; sort?: "newest" | "oldest" | "title"; pinnedFirst?: boolean;
 }
+export type MessageLifecycleStatus =
+  | "queued"
+  | "streaming"
+  | "completed"
+  | "interrupted"
+  | "failed"
+  | "cancelled";
+
 export interface Message extends BaseRecord {
   conversationId: string;
   role: "user" | "assistant";
   content: string;
   attachmentIds: string[];
   modelId?: ModelId;
+  status?: MessageLifecycleStatus;
 }
 export interface Project extends BaseRecord {
   title: string;

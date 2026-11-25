@@ -102,6 +102,12 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null), [confirmDel, setConfirmDel] = useState(false), [renaming, setRenaming] = useState<string | null>(null), [delMsg, setDelMsg] = useState<Message | null>(null), [resubmit, setResubmit] = useState<{ m: Message; text: string } | null>(null), [copied, setCopied] = useState<string | null>(null), [atBottom, setAtBottom] = useState(true);
   const streamRef = useRef('');
   const rafRef = useRef<number | null>(null);
+  const activeAssistantMsgRef = useRef<{
+    id: string;
+    cid: string;
+    baseContent: string;
+    persisted: boolean;
+  } | null>(null);
 
   // Per-conversation mode: initialize from conversation record if present, otherwise fallback to global prefs
   const activeMode: ChatMode = (conv.data?.mode as ChatMode | undefined) || prefs.mode || 'Normal';
@@ -124,12 +130,23 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     };
   }, []);
 
-  // Layer A: Conversation Memory durability — preserve streaming output if page is reloaded or closed
+  // Layer A: Conversation Memory durability — preserve streaming output once with stable message ID
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (runningRef.current && streamRef.current.trim() && id) {
-        const partial = `${streamRef.current.trim()}\n\n*[Response generation was interrupted by page reload]*`;
-        void repository.addMessage(id, partial, 'assistant');
+      const active = activeAssistantMsgRef.current;
+      if (runningRef.current && streamRef.current.trim() && active && !active.persisted) {
+        active.persisted = true;
+        const combined = active.baseContent
+          ? `${active.baseContent.trimEnd()}\n\n${streamRef.current.trim()}`
+          : streamRef.current.trim();
+        const partial = `${combined}\n\n*[Response generation was interrupted by page reload]*`;
+        void repository.upsertAssistantMessage({
+          id: active.id,
+          conversationId: active.cid,
+          content: partial,
+          status: 'interrupted',
+          modelId: prefs.model,
+        });
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
@@ -138,7 +155,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handleBeforeUnload);
     };
-  }, [id]);
+  }, [id, prefs.model]);
 
   const activityMachine = useActivityStateMachine();
 
@@ -280,7 +297,11 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     }
   }
 
-  async function run(cid: string, history: Turn) {
+  async function run(
+    cid: string,
+    history: Turn,
+    opts?: { continueMessageId?: string; baseContent?: string },
+  ) {
     if (runningRef.current) return;
     const latestTurn = history[history.length - 1];
 
@@ -295,6 +316,17 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     const ac = new AbortController();
     abortRef.current = ac; retryRef.current = { cid, history };
     streamRef.current = '';
+    const stableMsgId =
+      opts?.continueMessageId ??
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    activeAssistantMsgRef.current = {
+      id: stableMsgId,
+      cid,
+      baseContent: opts?.baseContent ?? '',
+      persisted: false,
+    };
     setPendingQuery(latestTurn?.content || '');
     atBottomRef.current = true;
     setAtBottom(true);
@@ -446,7 +478,18 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         }
       }
       if (finalOut.trim() && !ac.signal.aborted) {
-        await repository.addMessage(cid, finalOut, 'assistant');
+        const active = activeAssistantMsgRef.current;
+        const combinedFinal = active?.baseContent
+          ? `${active.baseContent.trimEnd()}\n\n${finalOut.trim()}`
+          : finalOut;
+        if (active) active.persisted = true;
+        await repository.upsertAssistantMessage({
+          id: active?.id,
+          conversationId: cid,
+          content: combinedFinal,
+          status: 'completed',
+          modelId: prefs.model,
+        });
         activityMachine.dispatchActivity({
           state: 'completed',
           detail: 'Response generated',
@@ -478,14 +521,25 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
             : 'error';
       setStopReason(reason);
       if (streamRef.current.trim()) {
+        const active = activeAssistantMsgRef.current;
         const note =
           reason === 'cancelled'
             ? '*[Response generation was stopped by user]*'
             : reason === 'rate_limit'
               ? '*[Response paused: provider rate limit reached]*'
               : '*[Response interrupted due to network/upstream error]*';
-        const partial = `${streamRef.current.trim()}\n\n${note}`;
-        void repository.addMessage(cid, partial, 'assistant');
+        const combined = active?.baseContent
+          ? `${active.baseContent.trimEnd()}\n\n${streamRef.current.trim()}`
+          : streamRef.current.trim();
+        const partial = `${combined}\n\n${note}`;
+        if (active) active.persisted = true;
+        void repository.upsertAssistantMessage({
+          id: active?.id,
+          conversationId: cid,
+          content: partial,
+          status: reason === 'cancelled' ? 'cancelled' : 'interrupted',
+          modelId: prefs.model,
+        });
         streamRef.current = '';
       }
       const errorMessage =
@@ -508,7 +562,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
-      runningRef.current = false; setPendingQuery(''); setBusy(false); setStream(''); setStreamFor(null); abortRef.current = null; jobIdRef.current = null;
+      runningRef.current = false; activeAssistantMsgRef.current = null; setPendingQuery(''); setBusy(false); setStream(''); setStreamFor(null); abortRef.current = null; jobIdRef.current = null;
     }
   }
 
@@ -809,6 +863,20 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                       <span className="text-[10px] font-normal text-slate-500" data-testid={`message-timestamp-${m.id}`}>
                         {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
+                      {m.role === 'assistant' && m.status && m.status !== 'completed' && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-medium capitalize ${
+                            m.status === 'interrupted'
+                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
+                              : m.status === 'failed'
+                                ? 'bg-rose-500/15 text-rose-300 border border-rose-500/25'
+                                : 'bg-slate-500/15 text-slate-300 border border-slate-500/25'
+                          }`}
+                          data-testid={`message-status-${m.id}`}
+                        >
+                          {m.status}
+                        </span>
+                      )}
                     </div>
                     {editing?.id === m.id ? <div className="w-full"><label className="sr-only" htmlFor="edit-msg">Edit message</label><textarea id="edit-msg" data-testid="input-edit-message" data-autofocus value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} className="chat-edit-area" />
                       <div className="mt-2 flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setEditing(null)} data-testid="button-cancel-edit">Cancel</Button><Button onClick={async () => { try { await repository.editMessage(m.id, editing.text); setEditing(null); } catch (e) { notify(errMsg(e)); } }} data-testid="button-save-edit">Save edit</Button><Button disabled={!available || busy || !editing.text.trim()} title={available ? undefined : 'Resubmitting needs a connected model'} onClick={() => setResubmit({ m, text: editing.text })} data-testid="button-resubmit-edit">{available ? 'Save and resubmit' : 'Resubmit unavailable'}</Button></div></div>
@@ -908,13 +976,20 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                           aria-label="Continue generation"
                           data-testid={`button-continue-generation`}
                           onClick={() => {
-                            const continuationPrompt = buildContinuationPrompt(m.content);
+                            const cleanedExisting = m.content
+                              .replace(/\n\n\*\[Response (?:generation was stopped by user|paused: provider rate limit reached|interrupted[^\]]*)\]\*\s*$/i, '')
+                              .trim();
+                            const continuationPrompt = buildContinuationPrompt(cleanedExisting);
                             const history: Turn = [
-                              ...list.map((x) => ({ role: x.role, content: x.content })),
+                              ...list.slice(0, i).map((x) => ({ role: x.role, content: x.content })),
+                              { role: 'assistant', content: cleanedExisting },
                               { role: 'user', content: continuationPrompt }
                             ];
                             const go = async () => {
-                              void run(id!, history);
+                              void run(id!, history, {
+                                continueMessageId: m.id,
+                                baseContent: cleanedExisting,
+                              });
                             };
                             if (hasModelConsent() || consent) void go();
                             else setAsk({ cid: id!, history, after: go });

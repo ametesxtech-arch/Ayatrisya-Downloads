@@ -14,6 +14,49 @@ function escapeXml(text: string): string {
 }
 
 /**
+ * Converts inline Markdown (**bold**, *italic*, `code`, [label](url)) into styled WordprocessingML <w:r> runs.
+ */
+function renderInlineMarkdownRuns(text: string, colorHex = '334155', fontSize = 22, baseBold = false): string {
+  const cleaned = text.replace(/!?\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)');
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  const runs: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(cleaned)) !== null) {
+    if (match.index > cursor) {
+      const plain = cleaned.slice(cursor, match.index);
+      runs.push(
+        `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${baseBold ? '<w:b/>' : ''}<w:sz w:val="${fontSize}"/><w:color w:val="${colorHex}"/></w:rPr><w:t xml:space="preserve">${escapeXml(plain)}</w:t></w:r>`,
+      );
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      runs.push(
+        `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:b/><w:sz w:val="${fontSize}"/><w:color w:val="${colorHex}"/></w:rPr><w:t xml:space="preserve">${escapeXml(token.slice(2, -2))}</w:t></w:r>`,
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      runs.push(
+        `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${baseBold ? '<w:b/>' : ''}<w:i/><w:sz w:val="${fontSize}"/><w:color w:val="${colorHex}"/></w:rPr><w:t xml:space="preserve">${escapeXml(token.slice(1, -1))}</w:t></w:r>`,
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      runs.push(
+        `<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="${Math.max(18, fontSize - 2)}"/><w:color w:val="4338CA"/></w:rPr><w:t xml:space="preserve">${escapeXml(token.slice(1, -1))}</w:t></w:r>`,
+      );
+    }
+    cursor = match.index + token.length;
+  }
+
+  if (cursor < cleaned.length) {
+    runs.push(
+      `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${baseBold ? '<w:b/>' : ''}<w:sz w:val="${fontSize}"/><w:color w:val="${colorHex}"/></w:rPr><w:t xml:space="preserve">${escapeXml(cleaned.slice(cursor))}</w:t></w:r>`,
+    );
+  }
+
+  return runs.join('');
+}
+
+/**
  * Generates a valid OpenXML (.docx) document from Markdown or structured document text.
  * Supports headings (H1-H4), tables, lists, code blocks, callouts, and footer page numbering.
  */
@@ -86,13 +129,7 @@ export function buildDocxArchive(title: string, markdownContent: string): Uint8A
             </w:tcPr>
             <w:p>
               <w:pPr><w:spacing w:after="0"/></w:pPr>
-              <w:r>
-                <w:rPr>
-                  ${isHeader ? '<w:b/><w:color w:val="0F172A"/>' : '<w:color w:val="334155"/>'}
-                  <w:sz w:val="${isHeader ? '22' : '20'}"/>
-                </w:rPr>
-                <w:t>${escapeXml(text)}</w:t>
-              </w:r>
+              ${renderInlineMarkdownRuns(text, isHeader ? '0F172A' : '334155', isHeader ? 22 : 20, isHeader)}
             </w:p>
           </w:tc>`;
       }
@@ -195,82 +232,68 @@ export function buildDocxArchive(title: string, markdownContent: string): Uint8A
       continue;
     }
 
-    // Headings
-    if (line.startsWith('# ')) {
+    // Headings H1-H6
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingText = headingMatch[2].trim();
+      const sizeMap: Record<number, number> = { 1: 44, 2: 32, 3: 26, 4: 24, 5: 22, 6: 20 };
+      const colorMap: Record<number, string> = {
+        1: '0F172A',
+        2: '1E293B',
+        3: '334155',
+        4: '334155',
+        5: '475569',
+        6: '475569',
+      };
       bodyXml.push(`
         <w:p>
           <w:pPr>
-            <w:spacing w:before="360" w:after="140"/>
+            <w:spacing w:before="${level <= 2 ? 300 : 200}" w:after="90"/>
           </w:pPr>
-          <w:r>
-            <w:rPr>
-              <w:b/>
-              <w:sz w:val="44"/>
-              <w:color w:val="0F172A"/>
-            </w:rPr>
-            <w:t>${escapeXml(line.slice(2).trim())}</w:t>
-          </w:r>
+          ${renderInlineMarkdownRuns(headingText, colorMap[level] || '334155', sizeMap[level] || 22, true)}
         </w:p>`);
-    } else if (line.startsWith('## ')) {
+    } else if (/^>\s?/.test(line)) {
+      const quoteText = line.replace(/^>\s?/, '');
       bodyXml.push(`
         <w:p>
           <w:pPr>
-            <w:spacing w:before="280" w:after="100"/>
+            <w:pBdr><w:left w:val="single" w:sz="16" w:space="10" w:color="94A3B8"/></w:pBdr>
+            <w:ind w:left="360"/>
+            <w:spacing w:before="80" w:after="80"/>
           </w:pPr>
-          <w:r>
-            <w:rPr>
-              <w:b/>
-              <w:sz w:val="32"/>
-              <w:color w:val="1E293B"/>
-            </w:rPr>
-            <w:t>${escapeXml(line.slice(3).trim())}</w:t>
-          </w:r>
+          ${renderInlineMarkdownRuns(quoteText, '475569', 22)}
         </w:p>`);
-    } else if (line.startsWith('### ')) {
+    } else if (/^[-*]\s+/.test(rawLine.trim())) {
+      const indentLevel = Math.min(4, Math.floor((rawLine.match(/^(\s*)/)?.[1].length ?? 0) / 2));
       bodyXml.push(`
         <w:p>
           <w:pPr>
-            <w:spacing w:before="200" w:after="80"/>
-          </w:pPr>
-          <w:r>
-            <w:rPr>
-              <w:b/>
-              <w:sz w:val="26"/>
-              <w:color w:val="334155"/>
-            </w:rPr>
-            <w:t>${escapeXml(line.slice(4).trim())}</w:t>
-          </w:r>
-        </w:p>`);
-    } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      bodyXml.push(`
-        <w:p>
-          <w:pPr>
-            <w:ind w:left="480" w:hanging="240"/>
+            <w:ind w:left="${480 + indentLevel * 320}" w:hanging="240"/>
             <w:spacing w:after="80"/>
           </w:pPr>
           <w:r>
             <w:rPr><w:sz w:val="22"/><w:color w:val="334155"/></w:rPr>
-            <w:t>• ${escapeXml(line.slice(2).trim())}</w:t>
+            <w:t xml:space="preserve">• </w:t>
           </w:r>
+          ${renderInlineMarkdownRuns(line.slice(2).trim(), '334155', 22)}
         </w:p>`);
     } else if (/^\d+\.\s+/.test(line)) {
       const match = line.match(/^(\d+)\.\s+(.+)$/);
       const num = match ? match[1] : '1';
       const text = match ? match[2] : line;
+      const indentLevel = Math.min(4, Math.floor((rawLine.match(/^(\s*)/)?.[1].length ?? 0) / 2));
       bodyXml.push(`
         <w:p>
           <w:pPr>
-            <w:ind w:left="480" w:hanging="240"/>
+            <w:ind w:left="${480 + indentLevel * 320}" w:hanging="240"/>
             <w:spacing w:after="80"/>
           </w:pPr>
           <w:r>
             <w:rPr><w:sz w:val="22"/><w:color w:val="334155"/><w:b/></w:rPr>
-            <w:t>${num}. </w:t>
+            <w:t xml:space="preserve">${num}. </w:t>
           </w:r>
-          <w:r>
-            <w:rPr><w:sz w:val="22"/><w:color w:val="334155"/></w:rPr>
-            <w:t>${escapeXml(text)}</w:t>
-          </w:r>
+          ${renderInlineMarkdownRuns(text, '334155', 22)}
         </w:p>`);
     } else if (line === '---' || line === '\\pagebreak') {
       bodyXml.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
@@ -280,14 +303,7 @@ export function buildDocxArchive(title: string, markdownContent: string): Uint8A
           <w:pPr>
             <w:spacing w:after="140" w:line="276" w:lineRule="auto"/>
           </w:pPr>
-          <w:r>
-            <w:rPr>
-              <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>
-              <w:sz w:val="22"/>
-              <w:color w:val="334155"/>
-            </w:rPr>
-            <w:t xml:space="preserve">${escapeXml(line)}</w:t>
-          </w:r>
+          ${renderInlineMarkdownRuns(line, '334155', 22)}
         </w:p>`);
     }
 

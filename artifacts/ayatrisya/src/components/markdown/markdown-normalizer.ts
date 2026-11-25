@@ -127,6 +127,14 @@ export function stabilizeStreamingMarkdown(raw: string): string {
         segment = lines.join('\n');
       }
 
+      // 8. Partially generated links / images at the end of a streaming segment:
+      // e.g., "[Top School](https://exa" -> "[Top School](#)" or close ")" cleanly
+      if (/!?\[[^\]\n]+\]\([^\)\n]*$/.test(segment)) {
+        segment = segment.replace(/(!?\[[^\]\n]+\]\()([^\)\n]*)$/, (_m, prefix: string, partialUrl: string) => {
+          return isSafeUrl(partialUrl) ? `${prefix}${partialUrl})` : `${prefix}#)`;
+        });
+      }
+
       return segment;
     })
     .join('');
@@ -245,14 +253,14 @@ export function normalizeMarkdown(
               .join('');
           }
 
-          // Fix loose spaces inside bold:
+          // Fix loose spaces inside bold without crossing ** or newlines:
           // In CommonMark: "** text **" or "**text **" is not bold due to flanking whitespace rules.
-          prose = prose.replace(/\*\*\s+([^\s*](?:[\s\S]*?[^\s*])?)\s+\*\*/g, '**$1**');
-          prose = prose.replace(/\*\*\s+([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, '**$1**');
-          prose = prose.replace(/\*\*([^\s*](?:[\s\S]*?[^\s*])?)\s+\*\*/g, '**$1**');
+          prose = prose.replace(/\*\* +([^\s*\n](?:(?!\*\*|\n)[\s\S])*?[^\s*\n]) +\*\*/g, '**$1**');
+          prose = prose.replace(/(?<![^\s*\n])\*\* +([^\s*\n](?:(?!\*\*|\n)[\s\S])*?[^\s*\n])\*\*/g, '**$1**');
+          prose = prose.replace(/\*\*([^\s*\n](?:(?!\*\*|\n)[\s\S])*?[^\s*\n]) +\*\*(?![^\s*\n])/g, '**$1**');
 
-          // Fix loose spaces inside italic:
-          prose = prose.replace(/(?<!\*)\*\s+([^\s*](?:[\s\S]*?[^\s*])?)\s+\*(?!\*)/g, '*$1*');
+          // Fix loose spaces inside italic without crossing * or newlines:
+          prose = prose.replace(/(?<!\*)\* +([^\s*\n](?:(?!\*|\n)[\s\S])*?[^\s*\n]) +\*(?!\*)/g, '*$1*');
 
           // Ensure headings preceded by text have a blank line before them:
           prose = prose.replace(/([^\n])\n(#{1,6}\s+)/g, '$1\n\n$2');

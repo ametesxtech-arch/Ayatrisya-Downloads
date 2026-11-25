@@ -1,6 +1,6 @@
 import type { IDBPDatabase } from "idb";
 import { openLocalDatabase, stores, type StoreName } from "./database";
-import { defaultPreferences, type Attachment, type BaseRecord, type ChatMode, type Conversation, type ConversationOptions, type ItemOptions, type ListOptions, type Message, type Preferences, type Project, type ProjectItem, type StorageStats } from "./types";
+import { defaultPreferences, type Attachment, type BaseRecord, type ChatMode, type Conversation, type ConversationOptions, type ItemOptions, type ListOptions, type Message, type MessageLifecycleStatus, type ModelId, type Preferences, type Project, type ProjectItem, type StorageStats } from "./types";
 import { validateFileContent } from "./files";
 import * as operations from "./resource-operations";
 import { searchAll } from "./search";
@@ -162,6 +162,58 @@ export class LocalRepository {
       await tx.objectStore("conversations").put({
         ...conversation,
         title: nextTitle,
+        updatedAt: message.updatedAt,
+      });
+      return message;
+    });
+  }
+  async upsertAssistantMessage(params: {
+    id?: string;
+    conversationId: string;
+    content: string;
+    status: MessageLifecycleStatus;
+    attachmentIds?: string[];
+    modelId?: ModelId;
+  }): Promise<Message> {
+    const attachmentIds = params.attachmentIds ?? [];
+    if (params.content.length > 100000 || (!params.content.trim() && !attachmentIds.length)) {
+      throw new Error("Enter a message of up to 100,000 characters.");
+    }
+    return operations.atomic(this, ["conversations", "messages", "attachments"], async (tx, owner) => {
+      const conversation = await tx.objectStore("conversations").get([owner, params.conversationId]);
+      if (!conversation) throw new Error("Conversation not found.");
+      for (const attId of attachmentIds) {
+        if (!(await tx.objectStore("attachments").get([owner, attId]))) {
+          throw new Error("An attachment is no longer available locally.");
+        }
+      }
+      const existing = params.id ? await tx.objectStore("messages").get([owner, params.id]) : undefined;
+      const nowIso = new Date(Math.max(Date.now(), Date.parse(conversation.updatedAt) + 1)).toISOString();
+      const message: Message = existing
+        ? {
+            ...existing,
+            content: params.content,
+            status: params.status,
+            modelId: params.modelId ?? existing.modelId,
+            attachmentIds: attachmentIds.length > 0 ? attachmentIds : existing.attachmentIds,
+            updatedAt: nowIso,
+          }
+        : {
+            ...this.base(),
+            ...(params.id ? { id: params.id } : {}),
+            ownerId: owner,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            conversationId: params.conversationId,
+            role: "assistant",
+            content: params.content,
+            attachmentIds,
+            modelId: params.modelId,
+            status: params.status,
+          };
+      await tx.objectStore("messages").put(message);
+      await tx.objectStore("conversations").put({
+        ...conversation,
         updatedAt: message.updatedAt,
       });
       return message;
