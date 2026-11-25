@@ -81,6 +81,15 @@ describe("desktop installer release metadata", () => {
     expect(release.sha256).toBe("a".repeat(64));
   });
 
+  it("supports coming-soon state with disabled download when comingSoon is true", () => {
+    const release = resolveDesktopRelease({
+      expectedExtension: ".dmg",
+      comingSoon: true,
+    });
+    expect(release.status).toBe("coming-soon");
+    expect(release.downloadUrl).toBeUndefined();
+  });
+
   it("shows verified only when a secure test report and summary are present", () => {
     const release = resolveDesktopRelease({
       ...validRelease,

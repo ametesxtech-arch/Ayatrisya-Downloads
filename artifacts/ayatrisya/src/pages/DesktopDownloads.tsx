@@ -53,6 +53,7 @@ const platforms = [
     name: "Linux",
     id: "linux",
     target: "Linux x64 · AppImage",
+    format: "AppImage",
     release: resolveDesktopRelease({
       downloadUrl: getVal(
         env.VITE_DESKTOP_DOWNLOAD_LINUX_URL,
@@ -85,6 +86,7 @@ const platforms = [
     name: "Windows",
     id: "windows",
     target: "Windows x64 · NSIS installer (.exe)",
+    format: "NSIS (.exe)",
     release: resolveDesktopRelease({
       downloadUrl: getVal(
         env.VITE_DESKTOP_DOWNLOAD_WINDOWS_URL,
@@ -116,7 +118,8 @@ const platforms = [
   {
     name: "macOS",
     id: "macos",
-    target: "macOS universal · DMG",
+    target: "macOS Universal · DMG",
+    format: "DMG",
     release: resolveDesktopRelease({
       downloadUrl: getVal(
         env.VITE_DESKTOP_DOWNLOAD_MAC_URL,
@@ -254,7 +257,9 @@ export function DesktopDownloadsPage() {
                         ? "text-emerald-200/90"
                         : platform.release.status === "available-unverified"
                           ? "text-amber-200/90"
-                          : "text-slate-500"
+                          : platform.release.status === "coming-soon"
+                            ? "text-violet-200/80"
+                            : "text-slate-500"
                     }`}
                     role="status"
                     data-testid={`platform-status-${platform.id}`}
@@ -265,17 +270,21 @@ export function DesktopDownloadsPage() {
                           ? "bg-emerald-300/80"
                           : platform.release.status === "available-unverified"
                             ? "bg-amber-300/80"
-                            : "bg-slate-600"
+                            : platform.release.status === "coming-soon"
+                              ? "bg-violet-300/80"
+                              : "bg-slate-600"
                       }`}
                       aria-hidden="true"
                     />
                     {platform.release.status === "verified"
-                      ? "Verified"
+                      ? "Available — verified"
                       : platform.release.status === "available-unverified"
                         ? "Available — unverified"
-                        : "Not available yet"}
+                        : platform.release.status === "coming-soon"
+                          ? "Coming soon"
+                          : "Unavailable"}
                   </p>
-                  {platform.release.status === "not-available" ? (
+                  {platform.release.status === "not-available" || platform.release.status === "coming-soon" ? (
                     <p
                       className="mt-1 max-w-2xl text-xs leading-5 text-slate-500"
                       data-testid={`release-unavailable-reason-${platform.id}`}
@@ -287,6 +296,7 @@ export function DesktopDownloadsPage() {
                       className="mt-3 grid gap-x-6 gap-y-2 rounded-xl border border-white/[.06] bg-white/[.02] p-3 text-xs sm:grid-cols-2"
                       data-testid={`release-metadata-${platform.id}`}
                     >
+                      <p><span className="text-slate-500">Format</span><span className="ml-2 text-slate-200">{platform.format}</span></p>
                       <p><span className="text-slate-500">Version</span><span className="ml-2 text-slate-200">{platform.release.version}</span></p>
                       <p><span className="text-slate-500">File size</span><span className="ml-2 text-slate-200">{formatInstallerSize(platform.release.sizeBytes!)}</span></p>
                       <div className="sm:col-span-2">
@@ -346,7 +356,7 @@ export function DesktopDownloadsPage() {
                     data-testid={`download-action-${platform.id}`}
                   >
                     <Download size={14} aria-hidden="true" />
-                    Not available yet
+                    {platform.release.status === "coming-soon" ? "Coming soon" : "Unavailable"}
                   </button>
                 )}
               </li>

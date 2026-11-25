@@ -1,5 +1,6 @@
 export type DesktopReleaseStatus =
   | "not-available"
+  | "coming-soon"
   | "available-unverified"
   | "verified";
 
@@ -18,6 +19,7 @@ export interface DesktopRelease {
 export interface DesktopReleaseInput {
   downloadUrl?: string;
   expectedExtension: string;
+  comingSoon?: boolean;
   version?: string;
   sizeBytes?: string;
   sha256?: string;
@@ -151,6 +153,12 @@ export function resolveDesktopRelease(
   const expectedExtension = input.expectedExtension.toLowerCase();
 
   if (!downloadUrl) {
+    if (input.comingSoon) {
+      return {
+        status: "coming-soon",
+        reason: "This platform installer is planned and will be published once build validation completes.",
+      };
+    }
     return {
       status: "not-available",
       reason: sourceWasProvided

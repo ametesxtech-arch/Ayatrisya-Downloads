@@ -1,5 +1,5 @@
 // Proprietary notice: applies only to original material Ametesx owns or is authorized to license; third-party and prior licenses remain in force.
-const { app, BrowserWindow, dialog, ipcMain, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, shell, safeStorage } = require("electron");
 const { spawn } = require("node:child_process");
 const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
@@ -1689,6 +1689,111 @@ registerIpc("desktop:auth:cancel", () => {
   pendingBrowserAuth = null;
 });
 
+registerIpc("desktop:notify", (payload) => {
+  if (!Notification.isSupported()) return { shown: false, reason: "unsupported" };
+  const title = typeof payload?.title === "string" ? payload.title.slice(0, 100).trim() : "Ayatrisya";
+  const body = typeof payload?.body === "string" ? payload.body.slice(0, 300).trim() : "";
+  if (!title && !body) return { shown: false, reason: "empty" };
+  const notification = new Notification({ title: title || "Ayatrisya", body });
+  notification.show();
+  return { shown: true };
+});
+
+registerIpc("desktop:updates:status", () => ({
+  autoUpdateSupported: false,
+  channel: "manual-release",
+  currentVersion: app.getVersion(),
+  releasePageUrl: "https://github.com/ametesxtech-arch/Ayatrisya-Downloads/releases",
+  reason: "Automatic background updates are disabled while code signing is postponed. Download verified releases manually.",
+}));
+
+function setupApplicationMenu() {
+  const isMac = process.platform === "darwin";
+  const template = [
+    ...(isMac
+      ? [{
+          label: app.name,
+          submenu: [
+            { role: "about" },
+            { type: "separator" },
+            { role: "services" },
+            { type: "separator" },
+            { role: "hide" },
+            { role: "hideOthers" },
+            { role: "unhide" },
+            { type: "separator" },
+            { role: "quit" },
+          ],
+        }]
+      : []),
+    {
+      label: "File",
+      submenu: [isMac ? { role: "close" } : { role: "quit" }],
+    },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ],
+    },
+    {
+      label: "View",
+      submenu: [
+        { role: "reload" },
+        { role: "forceReload" },
+        ...(!app.isPackaged ? [{ role: "toggleDevTools" }] : []),
+        { type: "separator" },
+        { role: "resetZoom" },
+        { role: "zoomIn" },
+        { role: "zoomOut" },
+        { type: "separator" },
+        { role: "togglefullscreen" },
+      ],
+    },
+    {
+      label: "Window",
+      submenu: [
+        { role: "minimize" },
+        { role: "zoom" },
+        ...(isMac ? [{ type: "separator" }, { role: "front" }] : [{ role: "close" }]),
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function recordCrashDiagnostic(kind, err) {
+  try {
+    const userDataDir = app.getPath("userData");
+    const logPath = path.join(userDataDir, "crash-log.jsonl");
+    const entry = {
+      timestamp: new Date().toISOString(),
+      kind,
+      version: app.getVersion(),
+      platform: process.platform,
+      message: err instanceof Error ? err.message.slice(0, 300) : String(err || "Unknown error").slice(0, 300),
+    };
+    fsSync.mkdirSync(userDataDir, { recursive: true });
+    fsSync.appendFileSync(logPath, `${JSON.stringify(entry)}\n`, "utf8");
+  } catch {
+    // Best-effort crash logging only
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  recordCrashDiagnostic("uncaughtException", err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  recordCrashDiagnostic("unhandledRejection", reason);
+});
+
 function contentType(filePath) {
   return MIME_TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream";
 }
@@ -1775,6 +1880,26 @@ async function createMainWindow() {
     },
   });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    recordCrashDiagnostic("render-process-gone", details?.reason || "crashed");
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      dialog
+        .showMessageBox(mainWindow, {
+          type: "error",
+          title: "Ayatrisya Renderer Recovered",
+          message: "The application view stopped unexpectedly.",
+          detail: `Reason: ${details?.reason || "unknown"}. Reload the workspace now?`,
+          buttons: ["Reload Workspace", "Close"],
+          defaultId: 0,
+        })
+        .then(({ response }) => {
+          if (response === 0 && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.reload();
+          }
+        })
+        .catch(() => {});
+    }
+  });
   mainWindow.on("closed", () => {
     void disableLocalCompanion().catch(() => undefined);
     mainWindow = null;
@@ -1858,6 +1983,7 @@ if (!hasSingleInstanceLock) {
       }
       return;
     }
+    setupApplicationMenu();
     await createMainWindow();
     void getSeedModelHost().startSaved();
 
