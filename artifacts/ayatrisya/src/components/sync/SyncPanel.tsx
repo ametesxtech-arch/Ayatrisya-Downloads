@@ -1,0 +1,502 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Edit3,
+  KeyRound,
+  Laptop,
+  Monitor,
+  RefreshCw,
+  Shield,
+  Smartphone,
+  Tablet,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useAuth } from '@/integrations/firebase/AuthProvider';
+import { exportWrappedSyncKey, importWrappedSyncKey } from '@/lib/sync/sync-crypto';
+import { SYNC_CATEGORIES } from '@/lib/sync/sync-types';
+import { useSync } from '@/lib/sync/use-sync';
+
+function DeviceIcon({ type }: { type: string }) {
+  if (type === 'mobile') return <Smartphone size={15} className="text-violet-300" />;
+  if (type === 'tablet') return <Tablet size={15} className="text-violet-300" />;
+  if (type === 'laptop') return <Laptop size={15} className="text-violet-300" />;
+  return <Monitor size={15} className="text-violet-300" />;
+}
+
+export function SyncPanel() {
+  const { user, guest } = useAuth();
+  const {
+    panelOpen,
+    setPanelOpen,
+    status,
+    devices,
+    currentDeviceId,
+    pendingCount,
+    lastSyncAt,
+    lastError,
+    config,
+    progress,
+    conflicts,
+    history,
+    triggerManualSync,
+    setAutoSyncEnabled,
+    toggleCategory,
+    setE2eeEnabled,
+    renameDevice,
+    revokeDevice,
+    resolveConflict,
+  } = useSync();
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [confirmAutoDisable, setConfirmAutoDisable] = useState(false);
+  const [passphrase, setPassphrase] = useState('');
+  const [keyBundle, setKeyBundle] = useState('');
+  const [keyNotice, setKeyNotice] = useState<string | null>(null);
+
+  if (!panelOpen) return null;
+
+  const handleAutoToggle = () => {
+    if (config.autoSyncEnabled) {
+      setConfirmAutoDisable(true);
+    } else {
+      setAutoSyncEnabled(true);
+    }
+  };
+
+  const handleExportKey = async () => {
+    if (!user?.uid) return;
+    try {
+      const wrapped = await exportWrappedSyncKey(user.uid, passphrase);
+      setKeyBundle(wrapped);
+      setKeyNotice('Recovery key bundle generated. Store it safely; do not share it.');
+    } catch (err) {
+      setKeyNotice(err instanceof Error ? err.message : 'Failed to export recovery key.');
+    }
+  };
+
+  const handleImportKey = async () => {
+    if (!user?.uid) return;
+    try {
+      await importWrappedSyncKey(user.uid, keyBundle, passphrase);
+      setKeyNotice('Encryption key imported into this device.');
+    } catch (err) {
+      setKeyNotice(err instanceof Error ? err.message : 'Invalid key bundle or passphrase.');
+    }
+  };
+
+  const pct =
+    progress.totalBytes > 0
+      ? Math.min(100, Math.round((progress.bytesTransferred / progress.totalBytes) * 100))
+      : 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Ayatrisya Sync"
+      data-testid="sync-panel"
+    >
+      <div className="flex h-full w-full max-w-lg flex-col border-l border-white/10 bg-[#12141b] text-slate-100 shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/[.08] px-5 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-white">Ayatrisya Sync</h2>
+            <p className="text-xs text-slate-400">
+              Local-first, encrypted multi-device synchronization
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPanelOpen(false)}
+            aria-label="Close Sync panel"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/[.08] hover:text-white"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          {(!user || guest) && (
+            <div className="rounded-xl border border-amber-400/25 bg-amber-400/[.07] p-3 text-amber-200">
+              Sign in with an Ayatrisya account to enroll devices and synchronize data across them. Local storage remains active offline.
+            </div>
+          )}
+
+          {/* Status & Controls */}
+          <div className="rounded-xl border border-white/[.08] bg-white/[.02] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-slate-400">Status</div>
+                <div className="mt-0.5 text-sm font-semibold text-white capitalize">
+                  {status === 'waiting' ? 'Waiting for devices' : status}
+                  {pendingCount > 0 ? ` · ${pendingCount} pending` : ''}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {lastSyncAt ? `Last synced ${new Date(lastSyncAt).toLocaleString()}` : 'Never synced on this session'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!user || guest || status === 'syncing'}
+                onClick={() => void triggerManualSync()}
+                data-testid="button-sync-now"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw size={13} className={status === 'syncing' ? 'animate-spin' : ''} />
+                {status === 'syncing' ? 'Syncing...' : 'Sync now'}
+              </button>
+            </div>
+
+            {progress.active && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-300">
+                  <span className="capitalize">{progress.phase}...</span>
+                  <span>
+                    {progress.totalBytes > 0
+                      ? `${progress.bytesTransferred} / ${progress.totalBytes} B (${pct}%)`
+                      : 'Preparing...'}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full bg-violet-500 transition-all"
+                    style={{ width: `${progress.totalBytes > 0 ? pct : 35}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {lastError && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-400/25 bg-rose-500/10 p-2.5 text-rose-200">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span>{lastError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between border-t border-white/[.06] pt-3">
+              <div>
+                <div className="font-medium text-slate-200">Automatic Sync</div>
+                <div className="text-[11px] text-slate-400">
+                  Off by default. Syncs deltas when enrolled devices are online.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={config.autoSyncEnabled}
+                onClick={handleAutoToggle}
+                data-testid="toggle-auto-sync"
+                className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  config.autoSyncEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                    : 'bg-white/[.06] text-slate-300 border border-white/10'
+                }`}
+              >
+                {config.autoSyncEnabled ? 'Enabled' : 'Disabled'}
+              </button>
+            </div>
+
+            {confirmAutoDisable && (
+              <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 p-2.5 flex items-center justify-between gap-2">
+                <span className="text-amber-200">Pause automatic synchronization?</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoSyncEnabled(false);
+                      setConfirmAutoDisable(false);
+                    }}
+                    className="rounded bg-amber-500/25 px-2 py-1 text-amber-100 hover:bg-amber-500/35"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAutoDisable(false)}
+                    className="rounded bg-white/10 px-2 py-1 text-slate-200"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Conflicts */}
+          {conflicts.length > 0 && (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-4 space-y-2.5">
+              <div className="font-semibold text-amber-200">
+                {conflicts.length} Sync Conflict(s) Need Resolution
+              </div>
+              {conflicts.map((c) => (
+                <div key={c.conflictId} className="rounded-lg border border-white/10 bg-[#101218] p-2.5 space-y-2">
+                  <div className="text-slate-200 font-medium">
+                    {c.category} · {c.objectId}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Local v{c.localVersion} vs Remote v{c.remoteVersion}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void resolveConflict(c.conflictId, 'keep_local')}
+                      className="rounded bg-violet-600/80 px-2.5 py-1 text-white hover:bg-violet-500"
+                    >
+                      Keep Local
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void resolveConflict(c.conflictId, 'keep_remote')}
+                      className="rounded bg-white/10 px-2.5 py-1 text-slate-200 hover:bg-white/20"
+                    >
+                      Keep Remote
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Enrolled Devices */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Enrolled Devices ({devices.length})
+              </h3>
+            </div>
+            <div className="space-y-2">
+              {devices.map((d) => (
+                <div
+                  key={d.deviceId}
+                  data-testid={`sync-device-${d.deviceId}`}
+                  className="rounded-xl border border-white/[.08] bg-white/[.02] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <DeviceIcon type={d.deviceType} />
+                      <div className="min-w-0">
+                        {editingId === d.deviceId ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              className="rounded border border-white/15 bg-black/40 px-2 py-0.5 text-xs text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void renameDevice(d.deviceId, editName);
+                                setEditingId(null);
+                              }}
+                              className="rounded bg-emerald-600 p-1 text-white"
+                            >
+                              <Check size={12} />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="truncate font-medium text-white">
+                            {d.deviceName}
+                            {d.deviceId === currentDeviceId && (
+                              <span className="ml-1.5 rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] text-violet-300">
+                                This device
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-slate-400">
+                          {d.os} · Last seen {d.lastHeartbeatAt ? new Date(d.lastHeartbeatAt).toLocaleTimeString() : 'Offline'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          d.enrollmentStatus === 'revoked'
+                            ? 'bg-rose-500/15 text-rose-300'
+                            : d.online
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-slate-500/15 text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${
+                            d.enrollmentStatus === 'revoked'
+                              ? 'bg-rose-400'
+                              : d.online
+                                ? 'bg-emerald-400'
+                                : 'bg-slate-500'
+                          }`}
+                        />
+                        {d.enrollmentStatus === 'revoked' ? 'Revoked' : d.online ? 'Online' : 'Offline'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Rename ${d.deviceName}`}
+                        onClick={() => {
+                          setEditingId(d.deviceId);
+                          setEditName(d.deviceName);
+                        }}
+                        className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                      >
+                        <Edit3 size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Revoke ${d.deviceName}`}
+                        onClick={() => setConfirmRevokeId(d.deviceId)}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {confirmRevokeId === d.deviceId && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-400/25 bg-rose-500/10 p-2 text-[11px]">
+                      <span className="text-rose-200">Revoke or remove "{d.deviceName}"?</span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void revokeDevice(d.deviceId, false);
+                            setConfirmRevokeId(null);
+                          }}
+                          className="rounded bg-rose-600/80 px-2 py-0.5 text-white"
+                        >
+                          Revoke
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void revokeDevice(d.deviceId, true);
+                            setConfirmRevokeId(null);
+                          }}
+                          className="rounded bg-rose-800/80 px-2 py-0.5 text-white"
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="rounded bg-white/10 px-2 py-0.5 text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Data Categories */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Synchronized Data Categories
+            </h3>
+            <div className="rounded-xl border border-white/[.08] bg-white/[.02] divide-y divide-white/[.06]">
+              {SYNC_CATEGORIES.map((cat) => (
+                <label
+                  key={cat.id}
+                  className="flex items-center justify-between gap-3 p-3 cursor-pointer hover:bg-white/[.02]"
+                >
+                  <div>
+                    <div className="font-medium text-slate-200">{cat.label}</div>
+                    <div className="text-[11px] text-slate-400">{cat.description}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.categories[cat.id]}
+                    onChange={() => toggleCategory(cat.id)}
+                    className="size-4 accent-violet-500"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Security & Key Recovery */}
+          <div className="rounded-xl border border-white/[.08] bg-white/[.02] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-medium text-slate-200">
+                <Shield size={14} className="text-emerald-400" />
+                Client-Side Encryption (AES-256-GCM)
+              </div>
+              <input
+                type="checkbox"
+                checked={config.e2eeEnabled}
+                onChange={(e) => setE2eeEnabled(e.target.checked)}
+                className="size-4 accent-emerald-500"
+              />
+            </div>
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <KeyRound size={12} /> Key Recovery & New Device Key Transfer
+              </div>
+              <input
+                type="password"
+                placeholder="Recovery passphrase (min 8 chars)"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-white"
+              />
+              <textarea
+                rows={2}
+                placeholder="Paste wrapped key bundle to import on a new device..."
+                value={keyBundle}
+                onChange={(e) => setKeyBundle(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[10px] text-slate-200"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExportKey()}
+                  className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/20"
+                >
+                  Export Recovery Bundle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleImportKey()}
+                  className="rounded bg-violet-600/80 px-2.5 py-1 text-[11px] text-white hover:bg-violet-500"
+                >
+                  Import Key Bundle
+                </button>
+              </div>
+              {keyNotice && <div className="text-[11px] text-emerald-300">{keyNotice}</div>}
+            </div>
+          </div>
+
+          {/* Sync History */}
+          {history.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Recent Sync History
+              </h3>
+              <div className="space-y-1.5">
+                {history.slice(0, 6).map((h) => (
+                  <div
+                    key={h.id}
+                    className="flex items-center justify-between rounded-lg border border-white/[.06] bg-white/[.02] px-3 py-2 text-[11px]"
+                  >
+                    <span className="text-slate-300 truncate">{h.summary}</span>
+                    <span className="text-slate-500 shrink-0 ml-2">
+                      {new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

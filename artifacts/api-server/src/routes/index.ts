@@ -11,6 +11,7 @@ import interactiveEventsRouter from "./interactive-events";
 import presentationsRouter from "./presentations";
 import uploadsRouter from "./uploads";
 import voiceRouter from "./voice";
+import syncRouter from "./sync";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(interactiveEventsRouter);
 router.use(presentationsRouter);
 router.use(uploadsRouter);
 router.use(voiceRouter);
+router.use(syncRouter);
 
 export default router;

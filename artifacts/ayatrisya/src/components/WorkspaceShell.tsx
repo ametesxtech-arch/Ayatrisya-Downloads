@@ -27,6 +27,9 @@ import { GuestWorkspace } from '@/components/GuestWorkspace';
 import { MotionText } from '@/components/MotionText';
 import { openCanvasWithAuth, getCanvasAppUrl } from '@/lib/canvasHandoff';
 import { useDesktopRuntime } from '@/desktop/use-runtime';
+import { SyncProvider } from '@/lib/sync/use-sync';
+import { SyncTopBarButton } from '@/components/sync/SyncTopBarButton';
+import { SyncPanel } from '@/components/sync/SyncPanel';
 
 const modelNames: Record<ModelId, string> = { 'v1-fast': 'V1 Fast', 'v2-best': 'V2 Best Result' };
 const workspaceModeNames: Record<WorkspaceMode, string> = {
@@ -237,6 +240,7 @@ function WorkspaceContent() {
   const initials = (user?.displayName || prefs.displayName || user?.email || 'G').slice(0, 2).toUpperCase();
   const h = (t: string) => !effectiveCollapsed && <div className="mb-2 mt-6 px-2 text-[10px] font-bold uppercase tracking-[.17em] text-slate-500">{t}</div>;
   return (
+    <SyncProvider>
     <div
       className="app-noise workspace-shell flex min-h-0 overflow-hidden bg-[#101116] text-slate-100"
       style={{
@@ -408,6 +412,7 @@ function WorkspaceContent() {
             <span role="status" className={cx('hidden rounded-md border px-2 py-1.5 text-[10px] lg:block', selectedCap?.available ? 'border-teal-300/30 text-teal-300 bg-teal-400/[.06]' : 'border-amber-400/30 text-amber-300 bg-amber-400/[.06]')}>
               {selectedCap?.available ? `${modelNames[prefs.model]} · Ready` : `${modelNames[prefs.model]} · Unavailable`}
             </span>
+            <SyncTopBarButton />
             <IconButton label="Search and commands (Ctrl K)" onClick={() => setDialog('palette')} className="hidden sm:grid"><CommandIcon size={16} /></IconButton>
             <ActionMenu label="Profile menu" items={profileItems}><UserRound size={16} /></ActionMenu>
           </div>
@@ -524,8 +529,10 @@ function WorkspaceContent() {
       )}
       {dialog === 'palette' && <Palette commands={commands} goto={goto} notify={notify} onClose={() => setDialog('')} recentCommandIds={prefs.recentCommands} onCommandRun={recordCommand} />}
       {acts.dialogs}{ctx.node}
+      <SyncPanel />
       <NoticeHost />
     </div>
+    </SyncProvider>
   );
 }
 

@@ -1,0 +1,89 @@
+import React from 'react';
+// @ts-ignore
+globalThis.React = React;
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  decryptSyncPayload,
+  encryptSyncPayload,
+  exportWrappedSyncKey,
+  getOrCreateLocalSyncKey,
+  importWrappedSyncKey,
+} from '@/lib/sync/sync-crypto';
+import { defaultSyncConfig, stripSensitiveFields } from '@/lib/sync/sync-engine';
+import { SyncProvider } from '@/lib/sync/use-sync';
+import { SyncTopBarButton } from '@/components/sync/SyncTopBarButton';
+import { SyncPanel } from '@/components/sync/SyncPanel';
+
+const store = new Map<string, string>();
+vi.stubGlobal('localStorage', {
+  getItem: (key: string) => store.get(key) ?? null,
+  setItem: (key: string, value: string) => store.set(key, String(value)),
+  removeItem: (key: string) => store.delete(key),
+  clear: () => store.clear(),
+  get length() { return store.size; },
+  key: (index: number) => Array.from(store.keys())[index] ?? null,
+});
+
+vi.mock('@/integrations/firebase/AuthProvider', () => ({
+  useAuth: () => ({
+    user: { uid: 'uid-sync-1', email: 'user@example.com', displayName: 'Niharika', getIdToken: async () => 'tok' },
+    guest: false,
+    loading: false,
+    configured: true,
+    signOut: vi.fn(),
+  }),
+}));
+
+describe('Ayatrisya Sync — Client E2EE, Key Recovery, Secret Scrubbing & UI', () => {
+  beforeEach(() => {
+    store.clear();
+  });
+
+  it('encrypts and decrypts payloads with AES-256-GCM and supports PBKDF2 key recovery across devices', async () => {
+    const key1 = await getOrCreateLocalSyncKey('uid-sync-1');
+    const secretData = { title: 'Private Notes', messages: [{ id: '1', text: 'Confidential' }] };
+    const encrypted = await encryptSyncPayload(key1, secretData);
+
+    expect(encrypted.ciphertext).not.toContain('Confidential');
+    const decrypted = await decryptSyncPayload<typeof secretData>(key1, encrypted.iv, encrypted.ciphertext);
+    expect(decrypted).toEqual(secretData);
+
+    // Export wrapped bundle on Device 1, clear storage (new Device 2), import bundle with passphrase
+    const bundle = await exportWrappedSyncKey('uid-sync-1', 'StrongRecoveryPass123!');
+    store.clear();
+    await importWrappedSyncKey('uid-sync-1', bundle, 'StrongRecoveryPass123!');
+
+    const key2 = await getOrCreateLocalSyncKey('uid-sync-1');
+    const decryptedOnDevice2 = await decryptSyncPayload<typeof secretData>(key2, encrypted.iv, encrypted.ciphertext);
+    expect(decryptedOnDevice2).toEqual(secretData);
+  });
+
+  it('strips sensitive credentials and keeps Auto Sync disabled by default', () => {
+    const cfg = defaultSyncConfig();
+    expect(cfg.autoSyncEnabled).toBe(false);
+    expect(cfg.autoSyncConsentGiven).toBe(false);
+    expect(cfg.e2eeEnabled).toBe(true);
+
+    const scrubbed = stripSensitiveFields({
+      theme: 'dark',
+      apiKey: 'secret-key',
+      nested: { accessToken: 'tok-123', model: 'ayatrisya' },
+    }) as Record<string, any>;
+    expect(scrubbed.theme).toBe('dark');
+    expect(scrubbed.apiKey).toBeUndefined();
+    expect(scrubbed.nested.accessToken).toBeUndefined();
+    expect(scrubbed.nested.model).toBe('ayatrisya');
+  });
+
+  it('renders the compact Top-Bar Sync control', () => {
+    const html = renderToStaticMarkup(
+      <SyncProvider>
+        <SyncTopBarButton />
+        <SyncPanel />
+      </SyncProvider>,
+    );
+    expect(html).toContain('button-topbar-sync');
+    expect(html).toContain('Synced');
+  });
+});
