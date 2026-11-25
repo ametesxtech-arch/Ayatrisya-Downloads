@@ -23,29 +23,98 @@ export interface ZipFileEntry {
   data: Uint8Array | string;
 }
 
+export interface ZipBuildOptions {
+  /** Optional root directory prefix (e.g. "ayatrisya-project") */
+  rootFolder?: string;
+  /** Exclude secret/temp files like .env, .DS_Store, Thumbs.db */
+  excludeSensitiveFiles?: boolean;
+}
+
+const SENSITIVE_OR_TEMP_PATTERNS = [
+  /(^|\/)\.env(\.[^/]+)?$/i,
+  /(^|\/)\.git(\/|$)/i,
+  /(^|\/)\.DS_Store$/i,
+  /(^|\/)Thumbs\.db$/i,
+  /(^|\/)[^/]+\.tmp$/i,
+];
+
 /**
- * Creates a standard uncompressed ZIP file (STORE mode) in memory.
- * Supported across all modern platforms, browsers, and operating systems.
+ * Normalizes and validates a relative ZIP archive entry path.
+ * Rejects path traversal ("..") and strips leading slashes or drive letters.
  */
-export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
+export function sanitizeZipEntryPath(rawPath: string): string {
+  const normalized = String(rawPath ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^[a-zA-Z]:\//, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+/g, '/')
+    .trim();
+
+  if (!normalized || normalized.endsWith('/')) {
+    throw new Error(`Invalid empty or directory-only ZIP entry path: "${rawPath}"`);
+  }
+
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.' || seg === '')) {
+    throw new Error(`Unsafe ZIP entry path rejected (traversal or empty segment): "${rawPath}"`);
+  }
+
+  return segments.join('/');
+}
+
+/**
+ * Normalizes entries: validates relative paths, removes duplicates (preserving last entry),
+ * optionally wraps in a clean root folder and filters temporary/secret files.
+ */
+export function prepareZipEntries(
+  entries: ZipFileEntry[],
+  options: ZipBuildOptions = {},
+): Array<{ path: string; data: Uint8Array }> {
+  const encoder = new TextEncoder();
+  const rootPrefix = options.rootFolder
+    ? options.rootFolder.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'ayatrisya-project'
+    : '';
+
+  const deduped = new Map<string, Uint8Array>();
+
+  for (const entry of entries) {
+    const cleanRel = sanitizeZipEntryPath(entry.path);
+    if (options.excludeSensitiveFiles && SENSITIVE_OR_TEMP_PATTERNS.some((re) => re.test(cleanRel))) {
+      continue;
+    }
+    const finalPath =
+      rootPrefix && !cleanRel.startsWith(`${rootPrefix}/`) ? `${rootPrefix}/${cleanRel}` : cleanRel;
+    const rawData = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
+    deduped.set(finalPath, rawData);
+  }
+
+  return Array.from(deduped.entries()).map(([path, data]) => ({ path, data }));
+}
+
+/**
+ * Creates a standard uncompressed ZIP file (STORE mode) in memory with UTF-8 flag (0x0800),
+ * validated relative paths, and accurate central directory offsets.
+ */
+export function buildZipArchive(entries: ZipFileEntry[], options: ZipBuildOptions = {}): Uint8Array {
+  const prepared = prepareZipEntries(entries, options);
   const encoder = new TextEncoder();
   const fileHeaders: Uint8Array[] = [];
   const fileRecords: Uint8Array[] = [];
 
   let currentOffset = 0;
 
-  for (const entry of entries) {
-    const rawData = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
+  for (const entry of prepared) {
+    const rawData = entry.data;
     const filenameBytes = encoder.encode(entry.path);
     const uncompressedSize = rawData.length;
     const fileCrc = crc32(rawData);
 
-    // Local file header (30 bytes + name)
+    // Local file header (30 bytes + name). Flag 0x0800 = UTF-8 filename encoding.
     const localHeader = new Uint8Array(30 + filenameBytes.length);
     const lv = new DataView(localHeader.buffer);
     lv.setUint32(0, 0x04034b50, true); // Local file header signature
     lv.setUint16(4, 20, true); // Version needed to extract (2.0)
-    lv.setUint16(6, 0, true); // General purpose bit flag
+    lv.setUint16(6, 0x0800, true); // General purpose bit flag: UTF-8 filename
     lv.setUint16(8, 0, true); // Compression method (0 = store)
     lv.setUint16(10, 0, true); // Last mod file time
     lv.setUint16(12, 0x5421, true); // Last mod file date
@@ -62,7 +131,7 @@ export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
     cv.setUint32(0, 0x02014b50, true); // Central directory file header signature
     cv.setUint16(4, 20, true); // Version made by
     cv.setUint16(6, 20, true); // Version needed to extract (2.0)
-    cv.setUint16(8, 0, true); // General purpose bit flag
+    cv.setUint16(8, 0x0800, true); // General purpose bit flag: UTF-8 filename
     cv.setUint16(10, 0, true); // Compression method (0 = store)
     cv.setUint16(12, 0, true); // Last mod file time
     cv.setUint16(14, 0x5421, true); // Last mod file date
@@ -91,8 +160,8 @@ export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
   ev.setUint32(0, 0x06054b50, true); // End of central dir signature
   ev.setUint16(4, 0, true); // Number of this disk
   ev.setUint16(6, 0, true); // Disk where central directory starts
-  ev.setUint16(8, entries.length, true); // Number of central directory records on this disk
-  ev.setUint16(10, entries.length, true); // Total number of central directory records
+  ev.setUint16(8, prepared.length, true); // Number of central directory records on this disk
+  ev.setUint16(10, prepared.length, true); // Total number of central directory records
   ev.setUint32(12, centralDirSize, true); // Size of central directory
   ev.setUint32(16, currentOffset, true); // Offset of start of central directory
   ev.setUint16(20, 0, true); // Comment length
@@ -114,8 +183,119 @@ export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
   return result;
 }
 
-export function downloadZip(filename: string, entries: ZipFileEntry[]): void {
-  const bytes = buildZipArchive(entries);
+export interface ParsedZipValidationResult {
+  valid: boolean;
+  entryCount: number;
+  entries: Array<{ path: string; size: number; crc32: number; data: Uint8Array }>;
+  errors: string[];
+}
+
+/**
+ * Validates and parses a STORE-mode ZIP archive, verifying EOCD, central directory,
+ * local headers, path safety, duplicate entries, and CRC-32 checksums.
+ */
+export function parseAndValidateZipArchive(bytes: Uint8Array): ParsedZipValidationResult {
+  const errors: string[] = [];
+  const entries: Array<{ path: string; size: number; crc32: number; data: Uint8Array }> = [];
+
+  if (!(bytes instanceof Uint8Array) || bytes.length < 22) {
+    return { valid: false, entryCount: 0, entries, errors: ['Archive is smaller than minimum 22-byte EOCD record.'] };
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset === -1) {
+    return { valid: false, entryCount: 0, entries, errors: ['Missing ZIP End of Central Directory (EOCD) signature.'] };
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (cdOffset + cdSize > eocdOffset) {
+    return { valid: false, entryCount: 0, entries, errors: ['ZIP central directory bounds exceed archive size.'] };
+  }
+
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const seenPaths = new Set<string>();
+  let cursor = cdOffset;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > eocdOffset) {
+      errors.push(`Central directory entry ${i} truncated.`);
+      break;
+    }
+    if (view.getUint32(cursor, true) !== 0x02014b50) {
+      errors.push(`Invalid central directory signature at entry ${i}.`);
+      break;
+    }
+    const method = view.getUint16(cursor + 10, true);
+    const expectedCrc = view.getUint32(cursor + 16, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localOffset = view.getUint32(cursor + 42, true);
+
+    const path = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (seenPaths.has(path)) {
+      errors.push(`Duplicate archive path detected: ${path}`);
+    }
+    seenPaths.add(path);
+
+    if (path.startsWith('/') || path.includes('..')) {
+      errors.push(`Unsafe path in archive: ${path}`);
+    }
+
+    if (localOffset + 30 > cdOffset || view.getUint32(localOffset, true) !== 0x04034b50) {
+      errors.push(`Invalid local file header for "${path}".`);
+      continue;
+    }
+    const lNameLen = view.getUint16(localOffset + 26, true);
+    const lExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > cdOffset) {
+      errors.push(`File payload out of bounds for "${path}".`);
+      continue;
+    }
+
+    const payload = bytes.subarray(dataStart, dataEnd);
+    if (method === 0) {
+      const actualCrc = crc32(payload);
+      if (actualCrc !== expectedCrc || payload.length !== uncompressedSize) {
+        errors.push(`CRC-32 or size mismatch for "${path}".`);
+      }
+    }
+
+    entries.push({ path, size: uncompressedSize, crc32: expectedCrc, data: payload });
+  }
+
+  return {
+    valid: errors.length === 0 && entries.length === totalEntries,
+    entryCount: entries.length,
+    entries,
+    errors,
+  };
+}
+
+export function downloadZip(filename: string, entries: ZipFileEntry[], options: ZipBuildOptions = {}): void {
+  const bytes = buildZipArchive(entries, options);
+  const validation = parseAndValidateZipArchive(bytes);
+  if (!validation.valid) {
+    throw new Error(`ZIP validation failed: ${validation.errors.join('; ')}`);
+  }
   const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/zip' });
   downloadBlob(blob, filename.endsWith('.zip') ? filename : `${filename}.zip`);
 }

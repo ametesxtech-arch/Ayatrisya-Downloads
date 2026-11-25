@@ -956,7 +956,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                           <div className="hidden sm:flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
+                              onClick={() => downloadDocx(m.content, `Ayatrisya_${m.id.slice(0, 6)}.docx`, `Ayatrisya_${m.id.slice(0, 6)}`)}
                               className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
                               title="Export as Word (.docx)"
                               data-testid={`button-export-docx-${m.id}`}
@@ -966,7 +966,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                             </button>
                             <button
                               type="button"
-                              onClick={() => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content)}
+                              onClick={() => downloadPdf(m.content, `Ayatrisya_${m.id.slice(0, 6)}.pdf`, { title: `Ayatrisya_${m.id.slice(0, 6)}` })}
                               className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
                               title="Export as PDF"
                               data-testid={`button-export-pdf-${m.id}`}
@@ -991,8 +991,8 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                             <ActionMenu
                               label="Export response"
                               items={[
-                                { label: 'Export as Word (.docx)', onSelect: () => downloadDocx(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
-                                { label: 'Export as PDF', onSelect: () => downloadPdf(`Ayatrisya_${m.id.slice(0, 6)}`, m.content) },
+                                { label: 'Export as Word (.docx)', onSelect: () => downloadDocx(m.content, `Ayatrisya_${m.id.slice(0, 6)}.docx`, `Ayatrisya_${m.id.slice(0, 6)}`) },
+                                { label: 'Export as PDF', onSelect: () => downloadPdf(m.content, `Ayatrisya_${m.id.slice(0, 6)}.pdf`, { title: `Ayatrisya_${m.id.slice(0, 6)}` }) },
                                 { label: 'Export as .ZIP package', onSelect: () => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [{ path: `response-${m.id.slice(0, 6)}.md`, data: m.content }]) },
                               ]}
                             >

@@ -881,7 +881,7 @@ export function CanvasProvider({ children }: { children: ReactNode }) {
       path: f.name,
       data: f.content,
     }));
-    downloadZip(projName, entries);
+    downloadZip(projName, entries, { rootFolder: projName, excludeSensitiveFiles: true });
   }, [activeProjectId, projects, files]);
 
   const exportProjectJson = useCallback(() => {

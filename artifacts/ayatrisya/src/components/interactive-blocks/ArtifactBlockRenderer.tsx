@@ -477,7 +477,7 @@ export function ArtifactBlockRenderer({ block }: { block: ArtifactBlockData }) {
         })
         .join('\n\n---\n\n');
 
-      void downloadPdf(`${fileName}-deck`, markdownDoc);
+      void downloadPdf(markdownDoc, `${fileName}-deck.pdf`, { title });
     };
 
     return (
@@ -681,7 +681,7 @@ export function ArtifactBlockRenderer({ block }: { block: ArtifactBlockData }) {
           {/* PDF Export */}
           <button
             type="button"
-            onClick={() => void downloadPdf(title, block.content)}
+            onClick={() => void downloadPdf(block.content, `${fileName}.pdf`, { title })}
             className="flex items-center gap-1 rounded bg-violet-500/20 px-2.5 py-1 text-[11px] font-medium text-violet-300 hover:bg-violet-500/30 border border-violet-500/30 transition-colors"
             title="Download formatted PDF Document"
           >
@@ -691,7 +691,7 @@ export function ArtifactBlockRenderer({ block }: { block: ArtifactBlockData }) {
           {/* DOCX Export */}
           <button
             type="button"
-            onClick={() => void downloadDocx(title, block.content)}
+            onClick={() => void downloadDocx(block.content, `${fileName}.docx`, title)}
             className="flex items-center gap-1 rounded bg-white/[.06] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[.12] border border-white/10 transition-colors"
             title="Download Word Document (.docx)"
           >
