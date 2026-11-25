@@ -256,7 +256,7 @@ Respond with ONLY valid JSON adhering strictly to this schema:
     }
 
     // Identify preference, instruction, and project clues
-    const preferenceClues = /\b(i prefer|i want|i always|always|never|i never|my name is|i am working on|i am building|building|my project is|our stack is|we use|do not use|avoid using|my goal is|i decided to|switch(?:ed)? to|switched the framework to|remember to|actually|instead of|no longer|stop using|changed to)\b/i;
+    const preferenceClues = /\b(i prefer|i want|i like|i love|my favou?rite|i always|always|never|i never|my name is|i am|i'm|call me|i am working on|i am building|building|my project is|our stack is|we use|do not use|avoid using|my goal is|i decided to|switch(?:ed)? to|switched the framework to|remember|actually|instead of|no longer|stop using|changed to)\b/i;
     if (!preferenceClues.test(text)) {
       return { addedMemories: [], summaryUpdated: false };
     }

@@ -42,6 +42,7 @@ export interface MemoryContextPackage {
     activeArtifacts?: string[];
   } | null;
   totalEstimatedTokens: number;
+  retrievalError?: string;
 }
 
 export interface ContextBuildOptions {
@@ -95,22 +96,30 @@ export class IntelligentMemoryContextManager {
 
     // 1. Layer B: AI Memory Profile Summary (Cap: ~300 tokens / 1200 chars)
     let summaryContext = "";
+    let retrievalError: string | undefined;
     try {
       const summaryRecord = await this.summaryEngine.getSummary();
       if (summaryRecord) {
         summaryContext = this.summaryEngine.formatSummaryForPrompt(summaryRecord, Math.min(1200, charsRemaining));
         charsRemaining -= summaryContext.length;
       }
-    } catch (e) {
+    } catch (e: any) {
+      retrievalError = e?.message || "Memory summary storage unavailable";
       console.warn("[IntelligentMemory] Summary retrieval fallback:", e);
     }
 
     // 2. Layer A: Multi-Factor Ranked Discrete Memories (Cap: ~500 tokens / 2000 chars)
     const memoryCharBudget = Math.min(2000, charsRemaining);
-    const rankedMemories = await this.retrieveAndRankMemories(userQuery, {
-      projectId: options.projectId,
-      maxChars: memoryCharBudget,
-    });
+    let rankedMemories: MemoryContextPackage["rankedMemories"] = [];
+    try {
+      rankedMemories = await this.retrieveAndRankMemories(userQuery, {
+        projectId: options.projectId,
+        maxChars: memoryCharBudget,
+      });
+    } catch (e: any) {
+      retrievalError = retrievalError || e?.message || "Memory storage unavailable";
+      console.warn("[IntelligentMemory] Memory retrieval failed:", e);
+    }
     const memoryCharsUsed = rankedMemories.reduce((acc, m) => acc + m.content.length + 30, 0);
     charsRemaining -= memoryCharsUsed;
 
@@ -157,6 +166,7 @@ export class IntelligentMemoryContextManager {
       pastConversationExcerpts,
       projectContext,
       totalEstimatedTokens: Math.ceil(totalEstimatedChars / 4),
+      ...(retrievalError ? { retrievalError } : {}),
     };
 
     console.info(
@@ -183,6 +193,10 @@ export class IntelligentMemoryContextManager {
     if (allMemories.length === 0) return [];
 
     const queryTokens = this.tokenize(query);
+    const isPersonalQuery =
+      /\b(who am i|what(?:'s| is) my name|my name|what(?:'s| is) my favou?rite|what (?:colou?r|food|music|language|framework|stack) do i|what do i like|what did i ask you to remember|what do you know about me|tell me about me|about me|my profile|what project am i)\b/i.test(
+        query,
+      );
     const now = Date.now();
 
     const scored = allMemories.map((m) => {
@@ -240,11 +254,15 @@ export class IntelligentMemoryContextManager {
       // 5. Pinned Bonus
       const pinnedScore = m.pinned ? 1.0 : 0.0;
 
-      // Composite Weighted Score (semantic gating: if unpinned and zero semantic relevance, score is 0)
+      // Composite Weighted Score (allow personal-context queries to retrieve identity & preference memories even when exact query words differ)
+      const isIdentityOrPreference =
+        m.category === "user_preference" || m.category === "work_preference" || m.category === "project_context";
       let finalScore = 0;
-      if (m.pinned || semanticScore > 0) {
+      if (m.pinned || semanticScore > 0 || (isPersonalQuery && isIdentityOrPreference)) {
+        const effectiveSemantic =
+          semanticScore > 0 ? semanticScore : isPersonalQuery && isIdentityOrPreference ? 0.55 : 0;
         finalScore =
-          semanticScore * 0.45 +
+          effectiveSemantic * 0.45 +
           importanceScore * 0.2 +
           recencyScore * 0.15 +
           projectScore * 0.1 +
@@ -455,10 +473,11 @@ export class IntelligentMemoryContextManager {
     // Explicit memory correction check (e.g. "Actually I use X now", "Correction: ...", "Switched from X to Y")
     const isExplicitCorrection = /\b(actually|correction:?|changed to|switched to|update memory|no longer use|instead of|replace .* with|stop using|switch(?:ed)? from|switched our|changed from|migrated from)\b/i.test(text);
 
-    // Comprehensive extraction pattern matching across preferences, technical stack, projects, decisions, and work styles
-    const candidateClues = /\b(i prefer|we prefer|prefer\b|i want|we want|i like|i always|we always|always use|never use|always do|never do|always respond|i never|avoid\b|my name is|call me|i am a|i am an|we are a|we are an|i work as|my role is|my team is|our team is|i am working on|we are working on|working on|i am building|we are building|building\b|my project is|our project is|project is called|is called|repo is|our app is|my app is|our stack is|tech stack|we use|i use|using\b|uses\b|built with|written in|runs on|deployed (?:on|to)|hosted (?:on|at)|database is|db is|primary database|its database|our database|the database|framework is|backend is|frontend is|my goal is|our goal is|i decided to|we decided to|decided to|settled on|we settled on|we chose|i chose|timezone is|my email is|my working hours|i work remotely|i live in|based in|located in|please note|note that|remember that|keep in mind)\b/i;
+    // Comprehensive extraction pattern matching across identity, preferences, technical stack, projects, decisions, and explicit remember requests
+    const isExplicitRemember = /\b(?:remember(?:\s+that)?|don't forget|do not forget|keep in mind|save this)\b/i.test(text);
+    const candidateClues = /\b(i prefer|we prefer|prefer\b|i want|we want|i like|i love|my favou?rite|i always|we always|always use|never use|always do|never do|always respond|i never|avoid\b|my name is|call me|i am|i'm|we are a|we are an|i work as|my role is|my team is|our team is|i am working on|we are working on|working on|i am building|we are building|building\b|my project is|our project is|project is called|is called|repo is|our app is|my app is|our stack is|tech stack|we use|i use|using\b|uses\b|built with|written in|runs on|deployed (?:on|to)|hosted (?:on|at)|database is|db is|primary database|its database|our database|the database|framework is|backend is|frontend is|my goal is|our goal is|i decided to|we decided to|decided to|settled on|we settled on|we chose|i chose|timezone is|my email is|my working hours|i work remotely|i live in|based in|located in|please note|note that|remember|keep in mind)\b/i;
 
-    if (!isExplicitCorrection && !candidateClues.test(text)) {
+    if (!isExplicitCorrection && !isExplicitRemember && !candidateClues.test(text)) {
       return result;
     }
 
@@ -494,7 +513,7 @@ export class IntelligentMemoryContextManager {
 
       // Classify Category
       let category: MemoryCategory = "user_preference";
-      if (/\b(prefer|like|style|tone|format|always|never|avoid|i always|we always|i never)\b/i.test(sentence) && !/\b(decided|chose|settled on|switched to|migrated to)\b/i.test(sentence)) {
+      if (/\b(prefer|like|love|favou?rite|my name|i am|i'm|call me|remember|style|tone|format|always|never|avoid|i always|we always|i never)\b/i.test(sentence) && !/\b(decided|chose|settled on|switched to|migrated to)\b/i.test(sentence)) {
         category = "user_preference";
       } else if (/project|app|codebase|repo|building|dashboard|backend|frontend/i.test(sentence)) {
         category = "project_context";
@@ -554,18 +573,21 @@ export class IntelligentMemoryContextManager {
         return oldNorm === normalized || oldNorm.includes(normalized) || normalized.includes(oldNorm);
       });
 
-      if (!isDuplicate) {
-        // Cleanse replacement statements: e.g. "switched from X to Y" -> "switched to Y"
-        const finalSentence = sentence.replace(
-          /\b(switched|switch|changed|migrated|moved)\s+from\s+[a-zA-Z0-9_#-]+\s+to\s+/i,
-          (_m, verb) => `${verb} to `
-        );
-        const finalTokens = this.tokenize(finalSentence);
+      // Cleanse replacement statements & strip leading "remember (that)" wrapper
+      const cleanedRemember = sentence.replace(/^(?:please\s+)?remember(?:\s+that)?\s+/i, "").trim();
+      const candidateText = cleanedRemember.length >= 4 ? cleanedRemember : sentence;
+      const finalSentence = candidateText.replace(
+        /\b(switched|switch|changed|migrated|moved)\s+from\s+[a-zA-Z0-9_#-]+\s+to\s+/i,
+        (_m, verb) => `${verb} to `,
+      );
+      const finalTokens = this.tokenize(finalSentence);
 
+      if (!isDuplicate) {
         try {
           const entry = await this.safeCreateMemory({
             category,
             content: finalSentence,
+            pinned: isExplicitRemember || /\b(?:my name is|call me|i am|i'm)\b/i.test(finalSentence),
             sourceConversationId: options.conversationId || null,
             projectId: options.projectId || null,
             tags: Array.from(finalTokens).slice(0, 8),
@@ -574,13 +596,15 @@ export class IntelligentMemoryContextManager {
           console.info(`[AIMemory:Write] Persisted memory [${category}]: "${finalSentence.slice(0, 60)}..."`);
         } catch (err: any) {
           result.failures.push(err?.message || "Failed to persist memory");
-          this.queueWriteRecovery({
-            category,
-            content: finalSentence,
-            sourceConversationId: options.conversationId || null,
-            projectId: options.projectId || null,
-            tags: Array.from(finalTokens).slice(0, 8),
-          });
+          if (!isExplicitRemember) {
+            this.queueWriteRecovery({
+              category,
+              content: finalSentence,
+              sourceConversationId: options.conversationId || null,
+              projectId: options.projectId || null,
+              tags: Array.from(finalTokens).slice(0, 8),
+            });
+          }
         }
       }
     }
@@ -595,6 +619,65 @@ export class IntelligentMemoryContextManager {
     }
 
     return result;
+  }
+
+  /**
+   * Verified explicit memory write:
+   * 1. Extracts & validates requested information
+   * 2. Writes to persistent IndexedDB storage
+   * 3. Reads back from IndexedDB and confirms content match
+   * 4. Returns verified status — never falsely confirms on failure
+   */
+  async verifiedRememberWrite(
+    userMessage: string,
+    options: {
+      conversationId?: string | null;
+      projectId?: string | null;
+    } = {},
+  ): Promise<{ verified: boolean; entries: MemoryEntry[]; error?: string }> {
+    const extraction = await this.processTurnAndExtractMemories(userMessage, "", options);
+    if (extraction.failures.length > 0) {
+      return {
+        verified: false,
+        entries: [],
+        error: extraction.failures.join("; "),
+      };
+    }
+
+    if (extraction.added.length === 0) {
+      const existing = await this.memoryEngine.listMemories();
+      const cleaned = userMessage.trim().replace(/^(?:please\s+)?remember(?:\s+that)?\s+/i, "").trim().toLowerCase();
+      const matched = existing.filter((m) => {
+        const mc = m.content.toLowerCase();
+        return mc === cleaned || mc.includes(cleaned) || cleaned.includes(mc);
+      });
+      if (matched.length > 0) {
+        return { verified: true, entries: matched };
+      }
+      return {
+        verified: false,
+        entries: [],
+        error: "Could not extract a verifiable memory item from the request.",
+      };
+    }
+
+    const verifiedEntries: MemoryEntry[] = [];
+    for (const entry of extraction.added) {
+      const readBack = await this.repo.get<MemoryEntry>("aiMemories", entry.id);
+      if (!readBack || readBack.content !== entry.content) {
+        return {
+          verified: false,
+          entries: verifiedEntries,
+          error: `Write verification failed for memory "${entry.content.slice(0, 40)}".`,
+        };
+      }
+      verifiedEntries.push(readBack);
+    }
+
+    return {
+      verified: verifiedEntries.length > 0,
+      entries: verifiedEntries,
+    };
   }
 
   // =========================================================================

@@ -64,6 +64,13 @@ export interface EnhancedContextOptions {
     projectName?: string;
     activeArtifacts?: string[];
   } | null;
+  memoryWriteStatus?: {
+    attempted: boolean;
+    verified: boolean;
+    savedContents?: string[];
+    error?: string;
+  };
+  memoryRetrievalError?: string;
 }
 
 export function applyPersonalization(
@@ -77,7 +84,15 @@ export function applyPersonalization(
     typeof options === "string" ? { style: options } : options || {};
 
   const styleInstruction = resolvedOptions.style && answerStyles[resolvedOptions.style] ? answerStyles[resolvedOptions.style] : "";
-  if (!settings.enabled && !styleInstruction && !resolvedOptions.memories?.length && !resolvedOptions.knowledgePassages?.length && !resolvedOptions.pastConversationExcerpts?.length) {
+  if (
+    !settings.enabled &&
+    !styleInstruction &&
+    !resolvedOptions.memories?.length &&
+    !resolvedOptions.knowledgePassages?.length &&
+    !resolvedOptions.pastConversationExcerpts?.length &&
+    !resolvedOptions.memoryWriteStatus?.attempted &&
+    !resolvedOptions.memoryRetrievalError
+  ) {
     return messages;
   }
 
@@ -124,6 +139,16 @@ export function applyPersonalization(
     pastExcerptsBlock = `Relevant Past Conversation Excerpts:\n${excerptLines.join("\n\n")}\nNote: Use these past conversation excerpts for context if relevant; preserve chronology and source continuity.`;
   }
 
+  const writeVerificationBlock = resolvedOptions.memoryWriteStatus?.attempted
+    ? resolvedOptions.memoryWriteStatus.verified
+      ? `Verified Memory Write Confirmation: The following item(s) were written and read back from persistent storage successfully: ${resolvedOptions.memoryWriteStatus.savedContents?.join("; ") || "saved"}. You may confirm this accurately.`
+      : `CRITICAL MEMORY WRITE FAILURE: Persistent storage write FAILED (${resolvedOptions.memoryWriteStatus.error || "storage unavailable"}). You MUST inform the user that saving failed. NEVER claim "I've locked that into my memory", "I'll remember that", or "Saved successfully".`
+    : "";
+
+  const retrievalErrorBlock = resolvedOptions.memoryRetrievalError
+    ? `CRITICAL MEMORY RETRIEVAL NOTICE: Local memory storage could not be read (${resolvedOptions.memoryRetrievalError}). Do NOT claim that no personal memories exist; explain honestly that memory storage is currently unavailable.`
+    : "";
+
   const guidance = [
     "Response preferences (follow only when relevant to the user's request):",
     styleInstruction,
@@ -137,6 +162,8 @@ export function applyPersonalization(
     settings.enabled && settings.avoid.trim() ? `Avoid where practical: ${settings.avoid.trim()}` : "",
     projectBlock,
     memoryBlock,
+    writeVerificationBlock,
+    retrievalErrorBlock,
     knowledgeBlock,
     pastExcerptsBlock,
     "Do not mention internal preference blocks unless asked about them.",

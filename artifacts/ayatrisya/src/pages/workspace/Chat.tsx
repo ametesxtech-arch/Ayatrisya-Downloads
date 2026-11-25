@@ -345,16 +345,43 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         totalEstimatedTokens: 0,
       };
 
+      let memoryWriteStatus:
+        | { attempted: boolean; verified: boolean; savedContents?: string[]; error?: string }
+        | undefined;
+
       if (prefs.personalization.enabled && prefs.personalization.useMemory && latestTurn?.content) {
         try {
           const memoryContextManager = new IntelligentMemoryContextManager(repository);
           void memoryContextManager.flushRecoveryQueue(); // Drain pending write queue in background
+
+          const isExplicitRememberTurn = /\b(?:remember(?:\s+that)?|don't forget|do not forget|keep in mind|save this)\b/i.test(
+            latestTurn.content,
+          );
+          if (isExplicitRememberTurn) {
+            const verifiedWrite = await memoryContextManager.verifiedRememberWrite(latestTurn.content, {
+              conversationId: cid,
+              projectId: conv.data?.projectId || null,
+            });
+            memoryWriteStatus = {
+              attempted: true,
+              verified: verifiedWrite.verified,
+              savedContents: verifiedWrite.entries.map((e) => e.content),
+              error: verifiedWrite.error,
+            };
+          } else if (prefs.personalization.autoMemoryCollection !== false) {
+            await memoryContextManager.processTurnAndExtractMemories(latestTurn.content, '', {
+              conversationId: cid,
+              projectId: conv.data?.projectId || null,
+            });
+          }
+
           contextPkg = await memoryContextManager.buildContextPackage(latestTurn.content, {
             currentConversationId: cid,
             projectId: conv.data?.projectId || null,
             activeArtifacts: canvas.isOpen && canvas.activeFile ? [canvas.activeFile.name] : [],
           });
-        } catch (ctxErr) {
+        } catch (ctxErr: any) {
+          contextPkg.retrievalError = ctxErr?.message || 'Memory storage unavailable';
           console.warn('[IntelligentMemory] Context building notice:', ctxErr);
         }
       }
@@ -391,6 +418,8 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           knowledgePassages: contextPkg.knowledgePassages,
           pastConversationExcerpts: contextPkg.pastConversationExcerpts,
           projectContext: contextPkg.projectContext,
+          memoryWriteStatus,
+          memoryRetrievalError: contextPkg.retrievalError,
         }),
         options: {
           model: prefs.model,
