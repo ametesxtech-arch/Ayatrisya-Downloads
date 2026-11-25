@@ -378,27 +378,37 @@ export class ChatProviderOrchestrator {
     // Streaming Execution with Real Activity & Telemetry
     // -------------------------------------------------------------
     let headersSent = false;
+    let clientClosed = false;
     const contentType = isNdjson ? "application/x-ndjson" : "text/event-stream";
 
+    const onDisconnect = () => {
+      clientClosed = true;
+    };
+    req.once("aborted", onDisconnect);
+    res.once("close", onDisconnect);
+
     const ensureStreamHeaders = () => {
-      if (!headersSent && !res.headersSent) {
-        headersSent = true;
-        res.status(200).set({
-          "Content-Type": contentType,
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-          "x-model-source": "ayatrisya-orchestrator",
-        });
-      }
+      if (clientClosed || headersSent || res.headersSent) return;
+      headersSent = true;
+      res.status(200).set({
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "x-model-source": "ayatrisya-orchestrator",
+      });
     };
 
     const writeStreamChunk = (payload: Record<string, unknown>) => {
-      if (res.destroyed || res.writableEnded) return;
-      ensureStreamHeaders();
-      if (isNdjson) {
-        res.write(`${JSON.stringify(payload)}\n`);
-      } else {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      if (clientClosed || res.destroyed || res.writableEnded) return;
+      try {
+        ensureStreamHeaders();
+        if (isNdjson) {
+          res.write(`${JSON.stringify(payload)}\n`);
+        } else {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        }
+      } catch {
+        clientClosed = true;
       }
     };
 

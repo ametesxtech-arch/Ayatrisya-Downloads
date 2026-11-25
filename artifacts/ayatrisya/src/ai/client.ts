@@ -13,7 +13,83 @@ import type {
   ModelJobResult,
   ModelJobStatus,
   ModelJobHandle,
+  StreamFailureReason,
 } from "./types";
+
+export interface TransportDiagnostic {
+  path: string;
+  attempt: number;
+  statusCode?: number;
+  reason: StreamFailureReason;
+  durationMs: number;
+}
+
+export class ChatTransportError extends Error {
+  readonly reason: StreamFailureReason;
+  readonly statusCode?: number;
+  readonly retryable: boolean;
+  readonly partialText?: string;
+  readonly diagnostic: TransportDiagnostic;
+
+  constructor(
+    message: string,
+    opts: {
+      reason: StreamFailureReason;
+      statusCode?: number;
+      retryable: boolean;
+      partialText?: string;
+      diagnostic: TransportDiagnostic;
+    },
+  ) {
+    super(message);
+    this.name = "ChatTransportError";
+    this.reason = opts.reason;
+    this.statusCode = opts.statusCode;
+    this.retryable = opts.retryable;
+    this.partialText = opts.partialText;
+    this.diagnostic = opts.diagnostic;
+  }
+}
+
+export function computeBackoffDelayMs(attempt: number, baseMs = 400, maxMs = 4000): number {
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt)));
+  const jitter = Math.floor(Math.random() * Math.max(50, exp * 0.35));
+  return Math.min(maxMs, exp + jitter);
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function classifyFailure(err: unknown, statusCode?: number, aborted?: boolean): StreamFailureReason {
+  if (aborted || (err instanceof DOMException && err.name === "AbortError")) return "cancelled";
+  if (statusCode === 429 || /429|rate.?limit|quota|too many requests/i.test(String(err))) return "rate_limit";
+  if (/max_tokens|token.?limit|context.?length/i.test(String(err))) return "token_limit";
+  if (
+    (err instanceof DOMException && err.name === "TimeoutError") ||
+    err instanceof TypeError ||
+    /network|fetch|ECONNRESET|ETIMEDOUT|EPIPE|closed network connection|socket|stream/i.test(String(err)) ||
+    statusCode === 502 ||
+    statusCode === 503 ||
+    statusCode === 504
+  ) {
+    return "network";
+  }
+  return "provider_error";
+}
 import type { AyatrisyaDesktopApi } from "@/desktop/contracts";
 import { getVerifiedDesktopRuntime, type VerifiedDesktopRuntime } from "@/desktop/runtime";
 import { buildApiUrl } from "@/lib/api-config";
@@ -597,7 +673,10 @@ export class AyatrisyaModelClient implements ModelTransport {
         if (/application\/json/i.test(contentType)) {
           try { message=z.object({error:z.string().max(300)}).parse(await response.clone().json()).error; } catch { /* use the safe status message */ }
         }
-        throw new Error(message || (response.status===503?"The Ayatrisya model is unavailable. Retry later.":`Ayatrisya model request failed (${response.status}).`));
+        throw Object.assign(
+          new Error(message || (response.status===503?"The Ayatrisya model is unavailable. Retry later.":`Ayatrisya model request failed (${response.status}).`)),
+          { statusCode: response.status },
+        );
       }
 
       const isStreamOrAudio = path.startsWith("/speech") || /application\/x-ndjson|text\/event-stream/i.test(contentType);
@@ -772,75 +851,184 @@ export class AyatrisyaModelClient implements ModelTransport {
     if(options.signal?.aborted)abort();
     try {
       const sanitizedAttachments = options.attachments?.map(({ thumbnailDataUrl: _thumb, ...rest }) => rest);
-      const {response,dispose}=await this.request("/chat",{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json, application/x-ndjson, text/event-stream"},body:JSON.stringify({messages,model:options.model,mode:options.mode,stream:capability.streaming,attachments:sanitizedAttachments})},this.generation.signal,"chat");
-      try {
-        const type = response.headers.get("content-type") ?? "";
-        let finalText = "";
-        if(type.includes("application/json")) {
-          const body = z.object({ text: z.string().max(2000000) }).passthrough().parse(await response.json());
-          finalText = body.text;
-        } else {
-          if(!response.body || (!type.includes("ndjson")&&!type.includes("event-stream")))throw new Error("Unsupported model response format.");
-          const reader=response.body.getReader(),decoder=new TextDecoder();let pending="",output="";
-          const parseLine=(line:string)=>{
-            if(type.includes("event-stream")) {if(!line.startsWith("data:"))return;line=line.slice(5).trim();}
-            if(!line.trim()||line==="[DONE]")return;
-            const chunk=z.object({
-              token:z.string().optional(),
-              error:z.string().optional(),
-              done:z.boolean().optional(),
-              activity:z.object({
-                state:z.enum([
-                  "idle","queued","thinking","searching","reading_sources","synthesizing","generating","building",
-                  "receiving_attachment","validating_attachment","inspecting_image","preparing_image","analyzing_image",
-                  "inspecting_video","extracting_video_frames","analyzing_video","processing_audio","reading_document",
-                  "synthesizing_multimodal_response","completed","failed","cancelled"
-                ]),
-                detail:z.string().optional(),
-                label:z.string().optional(),
-                timestamp:z.number().optional(),
-                sourceCount:z.number().int().nonnegative().optional(),
-                fileCount:z.number().int().nonnegative().optional(),
-              }).optional(),
-            }).parse(JSON.parse(line));
-            if(chunk.activity){
-              options.onActivity?.({
-                state: chunk.activity.state as ActivityState,
-                detail: chunk.activity.detail || chunk.activity.state,
-                label: chunk.activity.label,
-                timestamp: chunk.activity.timestamp ?? Date.now(),
-                sourceCount: chunk.activity.sourceCount,
-                fileCount: chunk.activity.fileCount,
-              });
+      const maxPreStreamRetries = 2;
+
+      for (let attempt = 0; attempt <= maxPreStreamRetries; attempt++) {
+        const attemptStart = Date.now();
+        let output = "";
+        try {
+          const { response, dispose } = await this.request(
+            "/chat",
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json, application/x-ndjson, text/event-stream",
+              },
+              body: JSON.stringify({
+                messages,
+                model: options.model,
+                mode: options.mode,
+                stream: capability.streaming,
+                attachments: sanitizedAttachments,
+              }),
+            },
+            this.generation.signal,
+            "chat",
+          );
+          try {
+            const type = response.headers.get("content-type") ?? "";
+            let finalText = "";
+            if (type.includes("application/json")) {
+              const body = z.object({ text: z.string().max(2000000) }).passthrough().parse(await response.json());
+              finalText = body.text;
+            } else {
+              if (!response.body || (!type.includes("ndjson") && !type.includes("event-stream"))) {
+                throw new Error("Unsupported model response format.");
+              }
+              const reader = response.body.getReader();
+              const decoder = new TextDecoder();
+              let pending = "";
+              const parseLine = (line: string) => {
+                if (type.includes("event-stream")) {
+                  if (!line.startsWith("data:")) return;
+                  line = line.slice(5).trim();
+                }
+                if (!line.trim() || line === "[DONE]") return;
+                const chunk = z
+                  .object({
+                    token: z.string().optional(),
+                    error: z.string().optional(),
+                    done: z.boolean().optional(),
+                    finishReason: z.string().optional(),
+                    activity: z
+                      .object({
+                        state: z.enum([
+                          "idle",
+                          "queued",
+                          "thinking",
+                          "searching",
+                          "reading_sources",
+                          "synthesizing",
+                          "generating",
+                          "building",
+                          "receiving_attachment",
+                          "validating_attachment",
+                          "inspecting_image",
+                          "preparing_image",
+                          "analyzing_image",
+                          "inspecting_video",
+                          "extracting_video_frames",
+                          "analyzing_video",
+                          "processing_audio",
+                          "reading_document",
+                          "synthesizing_multimodal_response",
+                          "completed",
+                          "failed",
+                          "cancelled",
+                        ]),
+                        detail: z.string().optional(),
+                        label: z.string().optional(),
+                        timestamp: z.number().optional(),
+                        sourceCount: z.number().int().nonnegative().optional(),
+                        fileCount: z.number().int().nonnegative().optional(),
+                      })
+                      .optional(),
+                  })
+                  .parse(JSON.parse(line));
+                if (chunk.activity) {
+                  options.onActivity?.({
+                    state: chunk.activity.state as ActivityState,
+                    detail: chunk.activity.detail || chunk.activity.state,
+                    label: chunk.activity.label,
+                    timestamp: chunk.activity.timestamp ?? Date.now(),
+                    sourceCount: chunk.activity.sourceCount,
+                    fileCount: chunk.activity.fileCount,
+                  });
+                }
+                if (chunk.finishReason && /length|max_tokens/i.test(chunk.finishReason)) {
+                  options.onFinishReason?.("length");
+                }
+                if (chunk.error) throw new Error(chunk.error || "Model generation failed. Retry the request.");
+                if (chunk.token) {
+                  output += chunk.token;
+                  if (output.length > 2000000) throw new Error("Model output exceeded the supported limit.");
+                  options.onToken?.(chunk.token);
+                }
+              };
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                pending += decoder.decode(value, { stream: true });
+                const lines = pending.split(/\r?\n/);
+                pending = lines.pop() ?? "";
+                for (const line of lines) parseLine(line);
+              }
+              pending += decoder.decode();
+              if (pending.trim()) parseLine(pending);
+              finalText = output;
             }
-            if(chunk.error)throw new Error(chunk.error || "Model generation failed. Retry the request.");
-            if(chunk.token){output+=chunk.token;if(output.length>2000000)throw new Error("Model output exceeded the supported limit.");options.onToken?.(chunk.token);}
-          };
-          while(true){const {value,done}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split(/\r?\n/);pending=lines.pop()??"";for(const line of lines)parseLine(line);}
-          pending+=decoder.decode();if(pending.trim())parseLine(pending);
-          finalText = output;
-        }
 
-        const trimmed = finalText.trim();
-        if(!trimmed) throw new Error("The model returned an empty response. Check model connection and retry.");
+            const trimmed = finalText.trim();
+            if (!trimmed) throw new Error("The model returned an empty response. Check model connection and retry.");
 
-        // Guard against degenerate corrupted token output (e.g. undertrained checkpoint gibberish)
-        const words = trimmed.split(/\s+/).filter(Boolean);
-        if (words.length > 5) {
-          // If 75%+ of words are 1-2 char fragments or repetitive nonsensical n-grams
-          const shortRatio = words.filter(w => w.length <= 2).length / words.length;
-          const isMostlyPunctuationOrNoise = /^[^a-zA-Z0-9\s]{4,}$/.test(trimmed);
-          if (shortRatio > 0.85 || isMostlyPunctuationOrNoise) {
-            throw new Error("The model produced corrupted or unreadable output. Please check that a compatible model weight is installed and selected.");
+            const words = trimmed.split(/\s+/).filter(Boolean);
+            if (words.length > 5) {
+              const shortRatio = words.filter((w) => w.length <= 2).length / words.length;
+              const isMostlyPunctuationOrNoise = /^[^a-zA-Z0-9\s]{4,}$/.test(trimmed);
+              if (shortRatio > 0.85 || isMostlyPunctuationOrNoise) {
+                throw new Error(
+                  "The model produced corrupted or unreadable output. Please check that a compatible model weight is installed and selected.",
+                );
+              }
+            }
+
+            if (type.includes("application/json")) {
+              options.onActivity?.({ state: "generating", detail: "Response received", timestamp: Date.now() });
+              options.onToken?.(finalText);
+            }
+            return finalText;
+          } finally {
+            dispose();
           }
-        }
+        } catch (err: any) {
+          const statusCode = typeof err?.statusCode === "number" ? err.statusCode : undefined;
+          const aborted = Boolean(options.signal?.aborted || this.generation?.signal.aborted);
+          const reason = classifyFailure(err, statusCode, aborted);
+          const canRetryPreStream =
+            !aborted &&
+            output.length === 0 &&
+            attempt < maxPreStreamRetries &&
+            (reason === "network" || reason === "rate_limit");
 
-        if(type.includes("application/json")) {
-          options.onActivity?.({ state: "generating", detail: "Response received", timestamp: Date.now() });
-          options.onToken?.(finalText);
+          if (canRetryPreStream) {
+            const delayMs = computeBackoffDelayMs(attempt);
+            options.onActivity?.({
+              state: "queued",
+              detail: `Connection interrupted (${reason}); retrying in ${Math.round(delayMs / 100) / 10}s`,
+              timestamp: Date.now(),
+            });
+            await sleepAbortable(delayMs, this.generation.signal);
+            continue;
+          }
+
+          throw new ChatTransportError(err instanceof Error ? err.message : String(err || "Model request failed."), {
+            reason,
+            statusCode,
+            retryable: !aborted && output.length === 0 && (reason === "network" || reason === "rate_limit"),
+            partialText: output.length > 0 ? output : undefined,
+            diagnostic: {
+              path: "/chat",
+              attempt: attempt + 1,
+              statusCode,
+              reason,
+              durationMs: Date.now() - attemptStart,
+            },
+          });
         }
-        return finalText;
-      } finally {dispose();}
+      }
+
+      throw new Error("Model request failed after bounded retries.");
     } finally {options.signal?.removeEventListener("abort",abort);this.generation=undefined;}
   }
   cancelGeneration(){

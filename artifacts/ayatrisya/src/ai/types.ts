@@ -63,11 +63,19 @@ export interface ActivityEvent {
   fileCount?: number;
 }
 
+export type StreamFailureReason =
+  | "network"
+  | "rate_limit"
+  | "token_limit"
+  | "provider_error"
+  | "cancelled";
+
 export interface GenerationOptions {
   model: ModelId;
   mode: ChatMode;
   onToken?: (token: string) => void;
   onActivity?: (event: ActivityEvent) => void;
+  onFinishReason?: (reason: "complete" | "length") => void;
   signal?: AbortSignal;
   attachments?: MessageAttachment[];
 }

@@ -229,14 +229,19 @@ ${augmentedSystemPrompt || ""}`;
     let lastStatus = 503;
 
     for (const modelId of GeminiChatProvider.CANDIDATE_MODELS) {
+      let emittedMidStream = false;
+      let fullOutput = "";
       try {
         const endpoint = stream && streamHandler
-          ? `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse&key=${apiKey}`
-          : `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
+          ? `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`;
 
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
@@ -244,7 +249,7 @@ ${augmentedSystemPrompt || ""}`;
         if (!res.ok) {
           const errText = await res.text().catch(() => "");
           lastStatus = res.status;
-          lastError = `Gemini HTTP ${res.status} (${modelId}): ${errText.slice(0, 150)}`;
+          lastError = `Gemini HTTP ${res.status} (${modelId}): ${errText.replace(/AIza[A-Za-z0-9_-]+/g, "[redacted]").slice(0, 150)}`;
           continue;
         }
 
@@ -252,7 +257,6 @@ ${augmentedSystemPrompt || ""}`;
           const reader = res.body.getReader();
           const decoder = new TextDecoder("utf-8");
           let buffer = "";
-          let fullOutput = "";
 
           while (true) {
             const { value, done } = await reader.read();
@@ -270,6 +274,7 @@ ${augmentedSystemPrompt || ""}`;
                   for (const part of parts) {
                     if (typeof part.text === "string" && part.text) {
                       fullOutput += part.text;
+                      emittedMidStream = true;
                       streamHandler.onToken(part.text);
                     }
                   }
@@ -285,7 +290,14 @@ ${augmentedSystemPrompt || ""}`;
         const text = data?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join("") || "";
         return { text, model: modelId, statusCode: res.status };
       } catch (err: any) {
-        lastError = err?.message || String(err);
+        const safeMsg = (err?.message || String(err)).replace(/AIza[A-Za-z0-9_-]+/g, "[redacted]");
+        if (emittedMidStream) {
+          throw Object.assign(new Error(`Gemini SSE stream interrupted mid-response: ${safeMsg}`), {
+            statusCode: 502,
+            partialText: fullOutput,
+          });
+        }
+        lastError = safeMsg;
       }
     }
 
