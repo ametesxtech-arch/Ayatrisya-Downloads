@@ -31,7 +31,7 @@ import { MAX_UPLOAD, ago, errMsg, formatBytes } from '@/lib/format';
 import { ActionMenu } from '@/components/Menus';
 import { useConvActions } from '@/hooks/use-conv-actions';
 import type { ChatMode, Message } from '@/storage/types';
-import type { MessageAttachment } from '@/ai/types';
+import type { MessageAttachment, ProviderMetadata } from '@/ai/types';
 import { MotionText } from '@/components/MotionText';
 import { CanvasProvider, useCanvas } from '@/components/canvas/CanvasContext';
 import { CanvasPanel } from '@/components/canvas/CanvasPanel';
@@ -117,6 +117,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [pendingQuery, setPendingQuery] = useState('');
   const [contextTelemetry, setContextTelemetry] = useState<ContextAssemblyResult['telemetry'] | null>(null);
+  const [activeProviderMeta, setActiveProviderMeta] = useState<ProviderMetadata | null>(null);
   const [stopReason, setStopReason] = useState<'complete' | 'length' | 'cancelled' | 'rate_limit' | 'network' | 'error'>('complete');
 
   useEffect(() => {
@@ -394,7 +395,14 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         options: {
           model: prefs.model,
           mode: activeMode,
+          allowFallback: prefs.allowProviderFallback !== false,
           signal: ac.signal,
+          onProviderMeta: (meta) => {
+            setActiveProviderMeta(meta);
+          },
+          onFinishReason: (reason) => {
+            if (reason === 'length') setStopReason('length');
+          },
           onActivity: (ev) => {
             activityMachine.dispatchActivity(ev);
           },
@@ -865,13 +873,12 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                       </span>
                       {m.role === 'assistant' && m.status && m.status !== 'completed' && (
                         <span
-                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-medium capitalize ${
-                            m.status === 'interrupted'
-                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
-                              : m.status === 'failed'
-                                ? 'bg-rose-500/15 text-rose-300 border border-rose-500/25'
-                                : 'bg-slate-500/15 text-slate-300 border border-slate-500/25'
-                          }`}
+                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-medium capitalize ${m.status === 'interrupted'
+                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
+                            : m.status === 'failed'
+                              ? 'bg-rose-500/15 text-rose-300 border border-rose-500/25'
+                              : 'bg-slate-500/15 text-slate-300 border border-slate-500/25'
+                            }`}
                           data-testid={`message-status-${m.id}`}
                         >
                           {m.status}
@@ -1079,7 +1086,21 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
             {contextTelemetry && (
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500" data-testid="chat-context-telemetry">
                 <span>
-                  Model: <strong className="text-slate-300">{prefs.model}</strong> · Context:{' '}
+                  Model: <strong className="text-slate-300">{activeProviderMeta?.model || prefs.model}</strong>
+                  {activeProviderMeta && (
+                    <>
+                      {' · '}
+                      <span
+                        className={activeProviderMeta.fallbackUsed ? 'text-amber-300' : 'text-teal-300'}
+                        title={activeProviderMeta.fallbackReason || undefined}
+                        data-testid="chat-provider-identity"
+                      >
+                        {activeProviderMeta.provider}
+                        {activeProviderMeta.fallbackUsed ? ' (fallback)' : ''}
+                      </span>
+                    </>
+                  )}
+                  {' · '}Context:{' '}
                   <strong className="text-slate-300">
                     {contextTelemetry.estimatedInputTokens.toLocaleString()} / {contextTelemetry.contextWindowTokens.toLocaleString()} tok
                   </strong>{' '}

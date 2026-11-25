@@ -129,6 +129,7 @@ export interface Preferences {
   personalization: PersonalizationPreferences;
   answerStyle: AnswerStyle;
   modelDataConsent: ModelDataConsent;
+  allowProviderFallback?: boolean;
 }
 export const defaultPreferences: Preferences = {
   theme: "Dark", sidebarCollapsed: false, reducedMotion: false, skipIntro: false,
@@ -139,6 +140,7 @@ export const defaultPreferences: Preferences = {
   personalization: { enabled: true, useMemory: true, autoMemoryCollection: true, memorySummary: "", instructions: "", avoid: "", tone: "balanced", length: "balanced", format: "automatic", examples: "when-useful", clarifying: "when-needed", technicality: "balanced" },
   answerStyle: "detailed",
   modelDataConsent: "allowed",
+  allowProviderFallback: true,
 };
 export interface ListOptions { search?: string; offset?: number; limit?: number }
 export interface ItemOptions extends ListOptions {

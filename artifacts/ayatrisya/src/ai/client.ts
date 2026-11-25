@@ -870,6 +870,7 @@ export class AyatrisyaModelClient implements ModelTransport {
                 model: options.model,
                 mode: options.mode,
                 stream: capability.streaming,
+                allowFallback: options.allowFallback,
                 attachments: sanitizedAttachments,
               }),
             },
@@ -901,6 +902,14 @@ export class AyatrisyaModelClient implements ModelTransport {
                     error: z.string().optional(),
                     done: z.boolean().optional(),
                     finishReason: z.string().optional(),
+                    providerMeta: z
+                      .object({
+                        provider: z.string(),
+                        model: z.string(),
+                        fallbackUsed: z.boolean(),
+                        fallbackReason: z.string().optional(),
+                      })
+                      .optional(),
                     activity: z
                       .object({
                         state: z.enum([
@@ -945,6 +954,9 @@ export class AyatrisyaModelClient implements ModelTransport {
                     sourceCount: chunk.activity.sourceCount,
                     fileCount: chunk.activity.fileCount,
                   });
+                }
+                if (chunk.providerMeta) {
+                  options.onProviderMeta?.(chunk.providerMeta);
                 }
                 if (chunk.finishReason && /length|max_tokens/i.test(chunk.finishReason)) {
                   options.onFinishReason?.("length");

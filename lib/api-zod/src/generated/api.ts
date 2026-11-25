@@ -86,6 +86,7 @@ export const SendModelChatBody = zod.object({
   "model": zod.enum(['v1-fast', 'v2-best']),
   "mode": zod.enum(['Normal', 'Savage', 'Joke']),
   "stream": zod.boolean(),
+  "allowFallback": zod.boolean().optional(),
   "attachments": zod.array(ModelChatAttachmentSchema).max(10).optional()
 })
 

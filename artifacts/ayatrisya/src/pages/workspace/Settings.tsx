@@ -76,6 +76,7 @@ function Appearance() {
       <Switch label="Send with Enter" description="On: Enter sends and Shift+Enter adds a line. Off: Ctrl+Enter sends." checked={prefs.enterToSend} onChange={(v) => void save({ enterToSend: v })} />
       <Switch label="Pinned chats first" description="Keep pinned conversations at the top of history and the sidebar." checked={prefs.historyPinnedFirst} onChange={(v) => void save({ historyPinnedFirst: v })} />
       <Switch label="Quiet logo animation while idle" description="Plays a short orbit nudge on the sidebar logo every 40 seconds. Pauses when the tab is hidden." checked={prefs.logoIdle} onChange={(v) => void save({ logoIdle: v })} />
+      <Switch label="Emergency Gemini fallback" description="Allow Gemini fallback only when Ayatrisya's primary Hugging Face model is unavailable." checked={prefs.allowProviderFallback !== false} onChange={(v) => void save({ allowProviderFallback: v })} />
       <label className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-3 text-sm min-w-0">
         <span className="font-medium text-slate-200">Workspace mode</span>
         <select aria-label="Workspace mode" value={prefs.workspaceMode} onChange={(e) => void save({ workspaceMode: e.target.value as Preferences['workspaceMode'] })} className="rounded-md border border-white/10 bg-[#101116] px-3 py-2 text-xs w-full sm:w-auto">

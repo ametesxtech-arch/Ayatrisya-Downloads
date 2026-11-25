@@ -54,6 +54,7 @@ export interface ChatGenerationRequest {
   personalization?: Record<string, unknown>;
   attachments?: ChatAttachment[];
   diagnosticProvider?: DiagnosticPreference;
+  allowFallback?: boolean;
 }
 
 export interface ProviderAttemptRecord {

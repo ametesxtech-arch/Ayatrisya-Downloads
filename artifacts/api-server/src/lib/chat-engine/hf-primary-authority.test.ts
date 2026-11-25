@@ -1,0 +1,163 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatProviderOrchestrator } from "./orchestrator";
+
+describe("Primary Model Authority & Strict Gemini Fallback Policy", () => {
+  let orchestrator: ChatProviderOrchestrator;
+
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    orchestrator = new ChatProviderOrchestrator();
+  });
+
+  it("A & B: routes ordinary & code generation requests to Hugging Face primary without calling Gemini", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_test_primary");
+    vi.stubEnv("GEMINI_API_KEY", "gemini_backup_key");
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("router.huggingface.co")) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "```ts\nexport const sum = (a: number, b: number) => a + b;\n```" } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        throw new Error("Gemini must NOT be called when HF primary succeeds");
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await orchestrator.generateChat({
+      messages: [{ role: "user", content: "Write a TypeScript sum function" }],
+      model: "v2-best",
+      mode: "Normal",
+      stream: false,
+      allowFallback: true,
+    });
+
+    expect(res.provider).toBe("huggingface");
+    expect(res.model).toBe("Qwen/Qwen2.5-Coder-1.5B-Instruct");
+    expect(res.telemetry.actualProvider).toBe("huggingface");
+    expect(res.telemetry.attemptOrder).not.toContain("gemini");
+  });
+
+  it("E & F: activates Gemini fallback only on recoverable HF 503 failure, and restores HF primary on recovery", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_test_primary");
+    vi.stubEnv("GEMINI_API_KEY", "gemini_backup_key");
+
+    let hfDown = true;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("router.huggingface.co")) {
+        if (hfDown) {
+          return new Response(JSON.stringify({ error: "HF 503 overloaded" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "Recovered HF response" } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Gemini emergency fallback response" }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Phase 1: HF down -> Gemini fallback activated with explicit reason
+    const fallbackRes = await orchestrator.generateChat({
+      messages: [{ role: "user", content: "Hello" }],
+      model: "v1-fast",
+      mode: "Normal",
+      stream: false,
+      allowFallback: true,
+    });
+    expect(fallbackRes.provider).toBe("gemini");
+    expect(fallbackRes.fallbackUsed).toBe(true);
+    expect(fallbackRes.fallbackTrigger).toContain("huggingface");
+
+    // Phase 2: HF recovers -> primary routing restored automatically
+    hfDown = false;
+    const recoveredRes = await orchestrator.generateChat({
+      messages: [{ role: "user", content: "Hello again" }],
+      model: "v1-fast",
+      mode: "Normal",
+      stream: false,
+      allowFallback: true,
+    });
+    expect(recoveredRes.provider).toBe("huggingface");
+    expect(recoveredRes.text).toBe("Recovered HF response");
+  });
+
+  it("G: blocks Gemini fallback when user sets allowFallback: false", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_test_primary");
+    vi.stubEnv("GEMINI_API_KEY", "gemini_backup_key");
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("router.huggingface.co")) {
+        return new Response(JSON.stringify({ error: "HF unavailable" }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        throw new Error("Gemini must NOT be called when allowFallback is false");
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      orchestrator.generateChat({
+        messages: [{ role: "user", content: "Hello" }],
+        model: "v1-fast",
+        mode: "Normal",
+        stream: false,
+        allowFallback: false,
+      }),
+    ).rejects.toThrow(/All Ayatrisya chat model providers failed/i);
+  });
+
+  it("never triggers Gemini fallback for non-recoverable errors (400 invalid request / 401 auth / content policy)", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_test_primary");
+    vi.stubEnv("GEMINI_API_KEY", "gemini_backup_key");
+
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("router.huggingface.co")) {
+        return new Response(JSON.stringify({ error: "Invalid request payload" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        throw new Error("Gemini must NOT be called on HTTP 400 invalid request");
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      orchestrator.generateChat({
+        messages: [{ role: "user", content: "Bad payload" }],
+        model: "v1-fast",
+        mode: "Normal",
+        stream: false,
+        allowFallback: true,
+      }),
+    ).rejects.toThrow(/400|Invalid request/i);
+  });
+});

@@ -70,12 +70,21 @@ export type StreamFailureReason =
   | "provider_error"
   | "cancelled";
 
+export interface ProviderMetadata {
+  provider: string;
+  model: string;
+  fallbackUsed: boolean;
+  fallbackReason?: string;
+}
+
 export interface GenerationOptions {
   model: ModelId;
   mode: ChatMode;
+  allowFallback?: boolean;
   onToken?: (token: string) => void;
   onActivity?: (event: ActivityEvent) => void;
   onFinishReason?: (reason: "complete" | "length") => void;
+  onProviderMeta?: (meta: ProviderMetadata) => void;
   signal?: AbortSignal;
   attachments?: MessageAttachment[];
 }

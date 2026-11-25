@@ -51,6 +51,17 @@ export class ChatProviderOrchestrator {
       .slice(0, 250);
   }
 
+  private isRecoverableFallbackError(err: any, statusCode: number): boolean {
+    if (err?.partialText) return false; // Never silently switch providers mid-stream
+    if (err?.name === "AbortError") return false;
+    if (statusCode === 400 || statusCode === 401 || statusCode === 403) return false;
+    const msg = String(err?.message || err || "");
+    if (/invalid.*request|invalid.*auth|unauthorized|forbidden|content.*policy|safety.*refusal|abort/i.test(msg)) {
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Executes the chat request following the strict 4-stage sequential fallback policy.
    */
@@ -110,10 +121,17 @@ export class ChatProviderOrchestrator {
 
     let fallbackTrigger: string | undefined;
 
+    const allowFallback = request.allowFallback !== false;
+
     for (const stageDef of stages) {
       // Diagnostic mode check: skip if client explicitly isolated a different provider
       if (diag && diag !== stageDef.diagnosticKey) {
         continue;
+      }
+
+      // When user disables fallback, block emergency fallback stages (Gemini Stage 3, Cloudflare Stage 4)
+      if (!diag && !allowFallback && stageDef.stage >= 3) {
+        break;
       }
 
       attemptOrder.push(stageDef.providerName);
@@ -217,6 +235,29 @@ export class ChatProviderOrchestrator {
         });
 
         fallbackTrigger = `Stage ${stageDef.stage} (${stageDef.providerName}) failed: ${sanitizedErr}`;
+
+        if (!this.isRecoverableFallbackError(err, statusCode)) {
+          const totalLatency = Date.now() - startTime;
+          const telemetry: ChatRequestTelemetry = {
+            requestId,
+            requestedModel: request.model,
+            primaryProvider: "ayatrisya-own-model",
+            actualProvider: "none",
+            actualModel: stageDef.defaultModel,
+            attemptOrder,
+            attempts,
+            fallbackUsed: false,
+            fallbackTrigger,
+            latencyMs: totalLatency,
+            outcome: "all_failed",
+            diagnosticMode: diag,
+          };
+          throw Object.assign(new Error(sanitizedErr), {
+            statusCode,
+            partialText: err?.partialText,
+            telemetry,
+          });
+        }
 
         if (diag === stageDef.diagnosticKey) {
           const totalLatency = Date.now() - startTime;
@@ -463,9 +504,17 @@ export class ChatProviderOrchestrator {
       }
 
       writeStreamChunk({
+        providerMeta: {
+          provider: result.provider,
+          model: result.model,
+          fallbackUsed: result.fallbackUsed,
+          fallbackReason: result.fallbackTrigger,
+        },
         activity: {
           state: "completed",
-          detail: "Response generated",
+          detail: result.fallbackUsed
+            ? `Response generated via ${result.provider} (${result.model}) fallback`
+            : `Response generated via ${result.provider} (${result.model})`,
           timestamp: Date.now(),
         },
         done: true,
