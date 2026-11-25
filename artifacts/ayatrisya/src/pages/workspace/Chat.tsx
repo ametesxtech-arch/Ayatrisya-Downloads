@@ -753,7 +753,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
 
   return (
     <div className="flex h-full w-full min-h-0 overflow-hidden">
-      <div className="chat-page flex flex-col flex-1 min-h-0 h-full min-w-0 transition-all duration-200">
+      <div className="chat-page flex flex-col flex-1 min-h-0 h-full min-w-0 transition-all duration-200" data-studio={studioWidth ? 'true' : 'false'}>
         <div className="chat-conversation-bar flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 text-xs text-slate-500 border-b border-white/[.05] bg-[#121319]/60 backdrop-blur-sm overflow-x-auto scrollbar-none">
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Persistent, clearly visible Chat Mode Selector */}
@@ -863,7 +863,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         </div>
 
         <div ref={contentRef} className="chat-content w-full flex-1 min-h-0 overflow-y-auto px-3 pb-4 pt-3 sm:px-6 sm:pt-5">
-          <div className={`mx-auto w-full ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
+          <div className="chat-fluid-column">
             {id && msgs.loading && !msgs.data && <div className="space-y-7 pt-8" role="status" aria-label="Loading conversation"><Skeleton className="h-20 w-3/5" /><Skeleton className="ml-auto h-16 w-2/5" /><Skeleton className="h-24 w-4/5" /></div>}
             {msgs.error && <LoadError message={msgs.error} retry={msgs.refresh} />}
             {id && conv.data === undefined && !conv.loading && !conv.error && <Notice>This conversation was not found in this browser. <Link href="/workspace" className="underline">Start a new chat</Link>.</Notice>}
@@ -1109,7 +1109,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           )}
         </div>
         <div className="chat-composer-dock safe-b shrink-0 z-10 sticky bottom-0 bg-[#101116]/80 backdrop-blur-md px-3 pt-3 pb-3 sm:px-6">
-          <div className={`chat-composer-wrap mx-auto ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
+          <div className="chat-composer-wrap chat-fluid-column">
             {id && !available && <p className="chat-model-footnote" data-testid="status-model-local-only">Selected model unavailable. New messages are saved locally and not sent.</p>}
             {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
             {contextTelemetry && (
