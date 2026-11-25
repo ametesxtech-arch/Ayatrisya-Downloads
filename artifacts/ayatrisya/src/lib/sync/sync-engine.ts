@@ -351,8 +351,11 @@ export class AyatrisyaSyncClient {
     this.ctx = ctx;
   }
 
-  private get fetchFn(): typeof fetch {
-    return this.ctx.fetchImpl || fetch;
+  private callFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    if (this.ctx.fetchImpl) {
+      return this.ctx.fetchImpl(input, init);
+    }
+    return globalThis.fetch(input, init);
   }
 
   private async request(path: string, init: RequestInit = {}, includeDevice = true): Promise<Response> {
@@ -368,7 +371,7 @@ export class AyatrisyaSyncClient {
       headers['x-ayatrisya-device-token'] = creds.deviceToken;
     }
     const base = this.ctx.apiBaseUrl.replace(/\/+$/, '');
-    return this.fetchFn(`${base}${path}`, { ...init, headers });
+    return this.callFetch(`${base}${path}`, { ...init, headers });
   }
 
   async ensureEnrolled(customName?: string): Promise<LocalDeviceCredentials> {

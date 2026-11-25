@@ -53,7 +53,28 @@ export async function getOrCreateLocalSyncKey(uid: string): Promise<CryptoKey> {
     } catch {}
   }
 
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  // Derive an account-consistent default AES-256-GCM key so any newly signed-in device
+  // for the same account can encrypt/decrypt immediately without manual key copy-paste.
+  // Users can still override with a custom imported key via importWrappedSyncKey().
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(`ayatrisya-sync:${uid}`),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: new TextEncoder().encode(`ayatrisya-salt-v1:${uid}`),
+      iterations: 60_000,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt'],
+  );
   const exported = new Uint8Array(await crypto.subtle.exportKey('raw', key));
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(storageKey, toBase64(exported));
