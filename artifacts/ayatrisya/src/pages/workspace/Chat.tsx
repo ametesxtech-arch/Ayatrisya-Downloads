@@ -48,6 +48,11 @@ import { AIMemorySummaryEngine } from '@/storage/ai-memory-summary-engine';
 import { IntelligentMemoryContextManager, type MemoryContextPackage } from '@/storage/intelligent-memory-context-manager';
 import { ChromaticButton } from '@/components/chromatic-button';
 import { scheduleAutoTitle, generateFallbackTitle } from '@/ai/conversation-title';
+import {
+  ActivityIndicator,
+  ACTIVITY_STATE_LABELS,
+  useActivityStateMachine,
+} from '@/components/chat/ActivityIndicator';
 
 type Turn = Array<{ role: 'user' | 'assistant'; content: string; attachments?: MessageAttachment[] }>;
 
@@ -134,22 +139,18 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     };
   }, [id]);
 
-  const isSearchQuery = useMemo(() => {
-    const candidate = (pendingQuery || text || stream || '').trim().toLowerCase();
-    return (
-      (activeMode as string) === 'Deep Research' ||
-      /\b(search(ed|ing)?|google|web|internet|find online|browse|lookup|who is|what is|where is|latest|recent|news|current|price|stock|weather|score|today)\b/i.test(
-        candidate
-      )
-    );
-  }, [activeMode, pendingQuery, text, stream]);
+  const activityMachine = useActivityStateMachine();
 
   const chatAgentState: LiquidOrbState = useMemo(() => {
     if (isVoiceListening) return 'listening';
     if (isTtsSpeaking) return 'speaking';
-    if (busy) return isSearchQuery ? 'searching' : 'thinking';
+    const s = activityMachine.snapshot.state;
+    if (s === 'searching' || s === 'reading_sources') return 'searching';
+    if (busy || s === 'queued' || s === 'thinking' || s === 'synthesizing' || s === 'building' || s === 'generating') {
+      return 'thinking';
+    }
     return 'idle';
-  }, [isVoiceListening, isTtsSpeaking, busy, isSearchQuery]);
+  }, [isVoiceListening, isTtsSpeaking, busy, activityMachine.snapshot.state]);
 
   const acts = useConvActions({ notify, goto, onDeleted: () => goto('/workspace') });
   const abortRef = useRef<AbortController | null>(null), jobIdRef = useRef<string | null>(null), retryRef = useRef<{ cid: string; history: Turn } | null>(null), endRef = useRef<HTMLDivElement>(null), fileRef = useRef<HTMLInputElement>(null), taRef = useRef<HTMLTextAreaElement>(null);
@@ -165,7 +166,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
-    const f = () => setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+    const f = () => setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 72);
     f();
     el.addEventListener('scroll', f, { passive: true });
     return () => el.removeEventListener('scroll', f);
@@ -177,20 +178,17 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     const el = contentRef.current;
     if (!el) return;
     if (atBottomRef.current) {
-      if (prefs.reducedMotion) {
-        el.scrollTop = el.scrollHeight;
-      } else {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-      }
+      el.scrollTop = el.scrollHeight;
     }
-  }, [list.length, stream, prefs.reducedMotion]);
+  }, [list.length, stream, activityMachine.snapshot.state]);
 
   useEffect(() => {
+    activityMachine.reset();
     const el = contentRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [id]);
+  }, [id, activityMachine.reset]);
 
   useEffect(() => {
     const t = taRef.current; if (!t) return;
@@ -230,9 +228,12 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     abortRef.current = ac;
     setBusy(true); setStreamFor(cid); setStream('🎨 Generating image with Ayatrisya Vision Engine...'); setError('');
     setPendingQuery(imgPrompt);
+    activityMachine.reset();
+    activityMachine.dispatchActivity({ state: 'queued', detail: 'Image request queued', timestamp: Date.now() });
 
     try {
       // Automatic Ayatrisya Neural Vision prompt expansion for ultra-high visual fidelity
+      activityMachine.dispatchActivity({ state: 'building', detail: 'Generating visual asset', timestamp: Date.now() });
       const enhanced = enhanceImagePrompt(imgPrompt);
       const promptToSend = enhanced.enhancedPrompt;
 
@@ -259,10 +260,19 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         `*Format: ${asset.blob.type === 'image/jpeg' ? 'JPEG' : 'PNG'} · Size: ${formatBytes(asset.blob.size)}*`;
       if (!ac.signal.aborted) {
         await repository.addMessage(cid, outText, 'assistant', [saved.id]);
+        activityMachine.dispatchActivity({ state: 'completed', detail: 'Image generated', timestamp: Date.now() });
+      } else {
+        activityMachine.dispatchActivity({ state: 'cancelled', detail: 'Image generation stopped', timestamp: Date.now() });
       }
       retryRef.current = null;
     } catch (e) {
-      setError(ac.signal.aborted ? 'Image generation stopped.' : errMsg(e, 'Image generation failed.'));
+      const msg = ac.signal.aborted ? 'Image generation stopped.' : errMsg(e, 'Image generation failed.');
+      activityMachine.dispatchActivity({
+        state: ac.signal.aborted ? 'cancelled' : 'failed',
+        detail: msg,
+        timestamp: Date.now(),
+      });
+      setError(msg);
     } finally {
       runningRef.current = false; setPendingQuery(''); setBusy(false); setStream(''); setStreamFor(null);
       abortRef.current = null; jobIdRef.current = null;
@@ -285,7 +295,11 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     abortRef.current = ac; retryRef.current = { cid, history };
     streamRef.current = '';
     setPendingQuery(latestTurn?.content || '');
+    atBottomRef.current = true;
+    setAtBottom(true);
     setBusy(true); setStreamFor(cid); setStream(''); setError('');
+    activityMachine.reset();
+    activityMachine.dispatchActivity({ state: 'queued', detail: 'Request queued', timestamp: Date.now() });
     try {
       // Intelligent Memory 2.0 Context Construction (multi-factor ranking, token budget, cross-conversation)
       let contextPkg: MemoryContextPackage = {
@@ -348,7 +362,17 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           model: prefs.model,
           mode: activeMode,
           signal: ac.signal,
+          onActivity: (ev) => {
+            activityMachine.dispatchActivity(ev);
+          },
           onToken: (t: string) => {
+            if (!streamRef.current) {
+              activityMachine.dispatchActivity({
+                state: 'generating',
+                detail: 'Writing response',
+                timestamp: Date.now(),
+              });
+            }
             streamRef.current += t;
             if (rafRef.current === null) {
               rafRef.current = requestAnimationFrame(() => {
@@ -381,6 +405,12 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
 
         const wantsCanvas = /\b(in\s+canvas|open\s+canvas|create\s+in\s+canvas|code\s+canvas|canvas\s+panel|do\s+in\s+canvas|make\s+in\s+canvas|canvas)\b/i.test(latestTurn.content);
         if (wantsCanvas) {
+          activityMachine.dispatchActivity({
+            state: 'building',
+            detail: 'Opening generated file in Canvas IDE',
+            fileCount: 1,
+            timestamp: Date.now(),
+          });
           const codeMatch = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/.exec(finalOut);
           const rawExt = (codeMatch ? codeMatch[1] : 'ts').toLowerCase();
           const code = codeMatch ? codeMatch[2] : '// Project opened in Canvas\nconsole.log("Canvas ready");';
@@ -416,6 +446,11 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       }
       if (finalOut.trim() && !ac.signal.aborted) {
         await repository.addMessage(cid, finalOut, 'assistant');
+        activityMachine.dispatchActivity({
+          state: 'completed',
+          detail: 'Response generated',
+          timestamp: Date.now(),
+        });
         if (prefs.personalization.enabled && prefs.personalization.useMemory && prefs.personalization.autoMemoryCollection !== false && latestTurn?.content) {
           void (async () => {
             try {
@@ -452,15 +487,20 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         void repository.addMessage(cid, partial, 'assistant');
         streamRef.current = '';
       }
-      setError(
+      const errorMessage =
         reason === 'cancelled'
           ? 'Generation stopped. Partial response preserved.'
           : reason === 'rate_limit'
             ? 'Provider rate limit or quota reached. Wait briefly before retrying.'
             : reason === 'network'
               ? 'Network connection interrupted. Partial response preserved if received.'
-              : errMsg(e, 'The model request failed.')
-      );
+              : errMsg(e, 'The model request failed.');
+      activityMachine.dispatchActivity({
+        state: reason === 'cancelled' ? 'cancelled' : 'failed',
+        detail: errorMessage,
+        timestamp: Date.now(),
+      });
+      setError(errorMessage);
     }
     finally {
       if (rafRef.current !== null) {
@@ -764,7 +804,8 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           </div>
         </div>
 
-        <div ref={contentRef} className={`chat-content mx-auto w-full ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'} flex-1 min-h-0 overflow-y-auto px-4 pb-8 pt-4 sm:px-7 sm:pt-6`}>
+        <div ref={contentRef} className="chat-content w-full flex-1 min-h-0 overflow-y-auto px-3 pb-4 pt-3 sm:px-6 sm:pt-5">
+          <div className={`mx-auto w-full ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
           {id && msgs.loading && !msgs.data && <div className="space-y-7 pt-8" role="status" aria-label="Loading conversation"><Skeleton className="h-20 w-3/5" /><Skeleton className="ml-auto h-16 w-2/5" /><Skeleton className="h-24 w-4/5" /></div>}
           {msgs.error && <LoadError message={msgs.error} retry={msgs.refresh} />}
           {id && conv.data === undefined && !conv.loading && !conv.error && <Notice>This conversation was not found in this browser. <Link href="/workspace" className="underline">Start a new chat</Link>.</Notice>}
@@ -890,9 +931,9 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                       </>
                     )}
 
-                    <IconButton label={copied === m.id ? 'Copied' : 'Copy message'} onClick={() => navigator.clipboard.writeText(m.content).then(() => { setCopied(m.id); window.setTimeout(() => setCopied(null), 1600); }, () => notify('Copy was blocked by the browser.'))} className="shrink-0 size-8" data-testid={`button-copy-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}</IconButton>
-                    {m.role === 'user' && <IconButton label="Edit message" onClick={() => setEditing({ id: m.id, text: m.content })} className="shrink-0 size-8" data-testid={`button-edit-message-${m.id}`}><Pencil size={13} /></IconButton>}
-                    {m.role === 'assistant' && i === list.length - 1 && (
+                    <IconButton label={copied === m.id ? 'Copied' : 'Copy message'} onClick={() => navigator.clipboard.writeText(m.content).then(() => { setCopied(m.id); window.setTimeout(() => setCopied(null), 1600); }, () => notify('Copy was blocked by the browser.'))} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-copy-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}</IconButton>
+                    {m.role === 'user' && <IconButton label="Edit message" onClick={() => setEditing({ id: m.id, text: m.content })} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-edit-message-${m.id}`}><Pencil size={13} /></IconButton>}
+                    {m.role === 'assistant' && i === list.length - 1 && m.content.trim().length > 0 && (
                       <button
                         type="button"
                         disabled={!available || busy || stopReason === 'rate_limit'}
@@ -911,14 +952,14 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                           if (hasModelConsent() || consent) void go();
                           else setAsk({ cid: id!, history, after: go });
                         }}
-                        className="flex items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-1 text-[11px] font-medium text-teal-300 hover:bg-teal-500/20 transition-colors disabled:opacity-40 shrink-0 whitespace-nowrap min-w-max"
+                        className="flex h-8 items-center gap-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 text-[11px] font-medium text-teal-300 hover:bg-teal-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400/60 transition-colors disabled:opacity-40 shrink-0 whitespace-nowrap min-w-max"
                       >
                         <Play size={12} fill="currentColor" />
                         <span>Continue</span>
                       </button>
                     )}
-                    {m.role === 'assistant' && i === list.length - 1 && <button type="button" disabled={!available || busy} title={available ? 'Regenerate this reply' : 'Regeneration needs a connected model'} aria-label={available ? 'Regenerate reply' : 'Regenerate unavailable: no model connected'} data-testid={`button-regenerate-${m.id}`} onClick={() => { const history: Turn = list.slice(0, i).map((x) => ({ role: x.role, content: x.content })); const go = async () => { try { await repository.deleteMessage(m.id); void run(id!, history); } catch (e) { notify(errMsg(e)); } }; if (hasModelConsent() || consent) void go(); else setAsk({ cid: id!, history, after: go }); }} className="grid size-8 place-items-center rounded-lg text-slate-400 hover:bg-white/[.07] hover:text-slate-100 transition-colors disabled:opacity-40 shrink-0"><RefreshCw size={13} /></button>}
-                    <IconButton label="Delete message" onClick={() => setDelMsg(m)} className="shrink-0 size-8" data-testid={`button-delete-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Trash2 size={13} />}</IconButton>
+                    {m.role === 'assistant' && i === list.length - 1 && <button type="button" disabled={!available || busy} title={available ? 'Regenerate this reply' : 'Regeneration needs a connected model'} aria-label={available ? 'Regenerate reply' : 'Regenerate unavailable: no model connected'} data-testid={`button-regenerate-${m.id}`} onClick={() => { const history: Turn = list.slice(0, i).map((x) => ({ role: x.role, content: x.content })); const go = async () => { try { await repository.deleteMessage(m.id); void run(id!, history); } catch (e) { notify(errMsg(e)); } }; if (hasModelConsent() || consent) void go(); else setAsk({ cid: id!, history, after: go }); }} className="grid size-8 place-items-center rounded-lg text-slate-400 hover:bg-white/[.07] hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 transition-colors disabled:opacity-40 shrink-0"><RefreshCw size={13} /></button>}
+                    <IconButton label="Delete message" onClick={() => setDelMsg(m)} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-rose-400/60" data-testid={`button-delete-message-${m.id}`}><Trash2 size={13} /></IconButton>
                   </div>
                 </div></div>
             </li>)}
@@ -929,56 +970,65 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                   <div className="chat-message-body">
                     <div className="chat-message-label flex items-center gap-2">
                       <span>Ayatrisya</span>
-                      <span className="text-[10px] text-teal-400 capitalize flex items-center gap-1.5 font-medium">
-                        <span className="size-1.5 rounded-full bg-teal-400 animate-ping" />
-                        {isSearchQuery ? 'Searching web...' : 'Thinking...'}
+                      <span className="text-[10px] text-teal-400 font-medium">
+                        {ACTIVITY_STATE_LABELS[activityMachine.snapshot.state] || 'Thinking'}
                       </span>
                     </div>
-                    <div className="chat-prose prose prose-invert prose-sm max-w-none" aria-live="polite">
-                      {isSearchQuery && (
-                        <div className="mb-3 flex items-center gap-3 px-3 py-2 rounded-xl bg-teal-500/[.08] border border-teal-400/20 text-xs text-teal-300">
-                          <LiquidOrbAgent state="searching" size={38} interactive={false} />
-                          <div className="min-w-0">
-                            <span className="font-semibold text-slate-100 flex items-center gap-1.5">
-                              <span>🌐 Web Search Active</span>
-                              {busy && <span className="size-1.5 rounded-full bg-teal-400 animate-ping inline-block" />}
-                            </span>
-                            <span className="text-[11px] text-slate-400 block truncate">Searching internet sources and citing verified references</span>
-                          </div>
-                        </div>
-                      )}
-                      {stream ? (
+                    <ActivityIndicator
+                      snapshot={activityMachine.snapshot}
+                      reducedMotion={prefs.reducedMotion}
+                      animationIntensity={prefs.animationIntensity}
+                    />
+                    {stream && (
+                      <div className="chat-prose prose prose-invert prose-sm max-w-none" aria-live="polite">
                         <MarkdownRenderer content={stream} messageId="streaming" isStreaming={busy} />
-                      ) : (
-                        <div className="my-2 flex items-center gap-4 p-4 rounded-2xl bg-white/[.03] border border-white/[.06] shadow-lg">
-                          <LiquidOrbAgent state={isSearchQuery ? 'searching' : 'thinking'} size={isSearchQuery ? 96 : 72} interactive={false} />
-                          <div>
-                            <p className="font-semibold text-xs sm:text-sm text-slate-200 flex items-center gap-2">
-                              {isSearchQuery ? (
-                                <>
-                                  <span className="text-teal-300">🌐 Searching the Web</span>
-                                  <span className="inline-block size-2 rounded-full bg-teal-400 animate-ping" />
-                                </>
-                              ) : (
-                                'Ayatrisya is thinking'
-                              )}
-                            </p>
-                            <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                              {isSearchQuery
-                                ? 'Gathering latest data, facts, and live context from web sources...'
-                                : 'Reasoning through response and synthesizing output...'}
-                            </p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </li>
             )}
+            {!busy &&
+              activityMachine.snapshot.state !== 'idle' &&
+              (activityMachine.snapshot.state === 'failed' ||
+                activityMachine.snapshot.state === 'cancelled' ||
+                (activityMachine.snapshot.state === 'completed' && activityMachine.snapshot.history.length > 0)) && (
+                <li className="chat-message" data-testid="status-activity-summary">
+                  <ActivityIndicator
+                    snapshot={activityMachine.snapshot}
+                    reducedMotion={prefs.reducedMotion}
+                    animationIntensity={prefs.animationIntensity}
+                    onRetry={
+                      retryRef.current
+                        ? () =>
+                            retryRef.current &&
+                            ((hasModelConsent() || consent)
+                              ? void run(retryRef.current.cid, retryRef.current.history)
+                              : setAsk(retryRef.current))
+                        : undefined
+                    }
+                  />
+                </li>
+              )}
           </ul>
           {error && <div role="alert" className="chat-error" data-testid="status-chat-error"><span>{error}</span>{retryRef.current && !busy && <Button variant="outline" onClick={() => retryRef.current && ((hasModelConsent() || consent) ? void run(retryRef.current.cid, retryRef.current.history) : setAsk(retryRef.current))} data-testid="button-retry">Retry</Button>}</div>}
           <div ref={endRef} />
+          </div>
+          {!atBottom && (
+            <button
+              type="button"
+              onClick={() => {
+                const el = contentRef.current;
+                if (!el) return;
+                el.scrollTo({ top: el.scrollHeight, behavior: prefs.reducedMotion ? 'auto' : 'smooth' });
+              }}
+              aria-label="Scroll to latest message"
+              data-testid="button-scroll-latest"
+              className="chat-scroll-latest"
+            >
+              <ArrowDown size={15} />
+            </button>
+          )}
         </div>
         <div className="chat-composer-dock safe-b shrink-0 z-10 sticky bottom-0 bg-[#101116]/80 backdrop-blur-md px-3 pt-3 pb-3 sm:px-6">
           <div className={`chat-composer-wrap mx-auto ${studioWidth ? 'max-w-[1060px]' : 'max-w-[820px]'}`}>
@@ -1138,7 +1188,6 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
             </div>
             <p id="composer-hint" className="chat-composer-hint" aria-live="polite" data-testid="status-composer-hint">{saving ? (files.length ? `Saving ${files.length} file${files.length > 1 ? 's' : ''} and your message to this browser…` : 'Saving to this browser…') : <>{prefs.enterToSend ? 'Enter to send' : 'Ctrl+Enter to send'} <span aria-hidden>·</span> {prefs.enterToSend ? 'Shift+Enter for a new line' : 'Enter for a new line'} <span className="chat-local-promise"><ShieldCheck size={12} /> Stored locally</span></>}</p>
           </div>
-          {!atBottom && <button type="button" onClick={() => contentRef.current?.scrollTo({ top: contentRef.current.scrollHeight, behavior: 'smooth' })} aria-label="Scroll to latest message" data-testid="button-scroll-latest" className="chat-scroll-latest"><ArrowDown size={16} /></button>}
         </div>
         {acts.dialogs}
         {delMsg && <ConfirmDialog danger title="Delete message" confirmLabel="Delete message" body="Delete this message from the conversation? Files attached to it stay in your Library. This cannot be undone." onConfirm={async () => { try { await repository.deleteMessage(delMsg.id); } catch (e) { notify(errMsg(e)); } setDelMsg(null); }} onClose={() => setDelMsg(null)} />}

@@ -588,14 +588,16 @@ async function proxyModelRequest(
       sendError(res, 413, "Chat requests must be 25 MB or smaller.");
       return;
     }
-    sharedOrchestratedContext = await orchestrator.prepareContext({
-      messages: parsedChatData.messages,
-      model: parsedChatData.model,
-      mode: parsedChatData.mode,
-      stream: parsedChatData.stream,
-      conversationId: (req.body as any)?.conversationId,
-      personalization: (req.body as any)?.personalization,
-    });
+    if (!parsedChatData.stream) {
+      sharedOrchestratedContext = await orchestrator.prepareContext({
+        messages: parsedChatData.messages,
+        model: parsedChatData.model,
+        mode: parsedChatData.mode,
+        stream: parsedChatData.stream,
+        conversationId: (req.body as any)?.conversationId,
+        personalization: (req.body as any)?.personalization,
+      });
+    }
 
     await chatOrchestrator.handleExpressChat(req, res, parsedChatData, sharedOrchestratedContext);
     return;

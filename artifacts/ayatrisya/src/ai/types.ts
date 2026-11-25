@@ -15,10 +15,35 @@ export interface ModelMessage {
   content: string;
   attachments?: MessageAttachment[];
 }
+export type Turn = ModelMessage[];
+export type ActivityState =
+  | "idle"
+  | "queued"
+  | "thinking"
+  | "searching"
+  | "reading_sources"
+  | "synthesizing"
+  | "generating"
+  | "building"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ActivityEvent {
+  id?: string;
+  state: ActivityState;
+  label?: string;
+  detail: string;
+  timestamp: number;
+  sourceCount?: number;
+  fileCount?: number;
+}
+
 export interface GenerationOptions {
   model: ModelId;
   mode: ChatMode;
   onToken?: (token: string) => void;
+  onActivity?: (event: ActivityEvent) => void;
   signal?: AbortSignal;
   attachments?: MessageAttachment[];
 }

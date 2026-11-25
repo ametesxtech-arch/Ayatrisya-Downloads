@@ -288,20 +288,21 @@ export class ChatProviderOrchestrator {
         ? req.body.diagnosticProvider
         : undefined);
 
-    const orchestratedContext = precomputedContext || (await orchestrator.prepareContext({
-      messages: parsedChatData.messages,
-      model: parsedChatData.model,
-      mode: parsedChatData.mode,
-      stream: parsedChatData.stream,
-      conversationId: (req.body as any)?.conversationId,
-      personalization: (req.body as any)?.personalization,
-    }));
-
     const isStreamingRequested = Boolean(parsedChatData.stream);
     const acceptHeader = req.get("accept") ?? "";
     const isNdjson = acceptHeader.includes("ndjson");
 
     if (!isStreamingRequested) {
+      const activityHistory: Array<{ state: string; detail: string; timestamp: number; sourceCount?: number; fileCount?: number }> = [];
+      const orchestratedContext = precomputedContext || (await orchestrator.prepareContext({
+        messages: parsedChatData.messages,
+        model: parsedChatData.model,
+        mode: parsedChatData.mode,
+        stream: parsedChatData.stream,
+        conversationId: (req.body as any)?.conversationId,
+        personalization: (req.body as any)?.personalization,
+        onActivity: (ev) => activityHistory.push(ev),
+      }));
       try {
         const result = await this.generateChat(
           {
@@ -373,14 +374,55 @@ export class ChatProviderOrchestrator {
     }
 
     // -------------------------------------------------------------
-    // Streaming Execution with Telemetry
+    // Streaming Execution with Real Activity & Telemetry
     // -------------------------------------------------------------
     let headersSent = false;
-    let streamFailed = false;
+    const contentType = isNdjson ? "application/x-ndjson" : "text/event-stream";
+
+    const ensureStreamHeaders = () => {
+      if (!headersSent && !res.headersSent) {
+        headersSent = true;
+        res.status(200).set({
+          "Content-Type": contentType,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "x-model-source": "ayatrisya-orchestrator",
+        });
+      }
+    };
+
+    const writeStreamChunk = (payload: Record<string, unknown>) => {
+      if (res.destroyed || res.writableEnded) return;
+      ensureStreamHeaders();
+      if (isNdjson) {
+        res.write(`${JSON.stringify(payload)}\n`);
+      } else {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
 
     try {
-      const contentType = isNdjson ? "application/x-ndjson" : "text/event-stream";
+      ensureStreamHeaders();
 
+      const orchestratedContext = precomputedContext || (await orchestrator.prepareContext({
+        messages: parsedChatData.messages,
+        model: parsedChatData.model,
+        mode: parsedChatData.mode,
+        stream: parsedChatData.stream,
+        conversationId: (req.body as any)?.conversationId,
+        personalization: (req.body as any)?.personalization,
+        onActivity: (ev) => writeStreamChunk({ activity: ev }),
+      }));
+
+      writeStreamChunk({
+        activity: {
+          state: "thinking",
+          detail: "Reasoning started",
+          timestamp: Date.now(),
+        },
+      });
+
+      let firstTokenEmitted = false;
       const result = await this.generateChat(
         {
           ...parsedChatData,
@@ -388,54 +430,34 @@ export class ChatProviderOrchestrator {
         },
         orchestratedContext.augmentedSystemPrompt,
         (token) => {
-          if (!headersSent && !res.headersSent) {
-            headersSent = true;
-            res.status(200).set({
-              "Content-Type": contentType,
-              "Cache-Control": "no-store",
-              "X-Content-Type-Options": "nosniff",
-              "x-model-source": "ayatrisya-orchestrator",
-              "x-conversation-intent": orchestratedContext.classification.intent,
+          if (!firstTokenEmitted) {
+            firstTokenEmitted = true;
+            writeStreamChunk({
+              activity: {
+                state: "generating",
+                detail: "Writing response",
+                timestamp: Date.now(),
+              },
             });
           }
-
-          if (isNdjson) {
-            res.write(`${JSON.stringify({ token })}\n`);
-          } else {
-            res.write(`data: ${JSON.stringify({ token })}\n\n`);
-          }
+          writeStreamChunk({ token });
         },
       );
-
-      // Set telemetry headers if not yet committed
-      if (!headersSent && !res.headersSent) {
-        headersSent = true;
-        res.status(200).set({
-          "Content-Type": contentType,
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-          "x-request-id": result.telemetry.requestId,
-          "x-provider-id": result.provider,
-          "x-actual-model": result.model,
-          "x-primary-provider": "ayatrisya-own-model",
-          "x-attempt-order": result.telemetry.attemptOrder.join(","),
-          "x-fallback-used": String(result.fallbackUsed),
-          "x-fallback-trigger": result.fallbackTrigger || "none",
-          "x-latency-ms": String(result.latencyMs),
-          "x-model-source": result.provider,
-          "x-conversation-intent": orchestratedContext.classification.intent,
-        });
-      }
 
       // Append web search sources to stream if available
       if (orchestratedContext.webSearchResults.length > 0) {
         const sourcesBlock = formatSourcesSection(orchestratedContext.webSearchResults);
-        if (isNdjson) {
-          res.write(`${JSON.stringify({ token: sourcesBlock })}\n`);
-        } else {
-          res.write(`data: ${JSON.stringify({ token: sourcesBlock })}\n\n`);
-        }
+        writeStreamChunk({ token: sourcesBlock });
       }
+
+      writeStreamChunk({
+        activity: {
+          state: "completed",
+          detail: "Response generated",
+          timestamp: Date.now(),
+        },
+        done: true,
+      });
 
       res.end();
     } catch (err: any) {
@@ -445,8 +467,16 @@ export class ChatProviderOrchestrator {
           error: err?.message || "All Ayatrisya chat model providers failed.",
           providerTelemetry: err?.telemetry,
         });
-      } else {
-        res.destroy(err instanceof Error ? err : new Error(String(err)));
+      } else if (!res.destroyed && !res.writableEnded) {
+        writeStreamChunk({
+          error: err?.message || "Generation failed.",
+          activity: {
+            state: "failed",
+            detail: err?.message || "Generation failed",
+            timestamp: Date.now(),
+          },
+        });
+        res.end();
       }
     }
   }

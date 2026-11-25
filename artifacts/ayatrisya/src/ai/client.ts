@@ -6,6 +6,8 @@ import type {
   ModelCapability,
   ModelMessage,
   ModelTransport,
+  ActivityEvent,
+  ActivityState,
   GenerationOptions,
   ModelJobRequest,
   ModelJobResult,
@@ -782,8 +784,30 @@ export class AyatrisyaModelClient implements ModelTransport {
           const parseLine=(line:string)=>{
             if(type.includes("event-stream")) {if(!line.startsWith("data:"))return;line=line.slice(5).trim();}
             if(!line.trim()||line==="[DONE]")return;
-            const chunk=z.object({token:z.string().optional(),error:z.string().optional(),done:z.boolean().optional()}).parse(JSON.parse(line));
-            if(chunk.error)throw new Error("Model generation failed. Retry the request.");
+            const chunk=z.object({
+              token:z.string().optional(),
+              error:z.string().optional(),
+              done:z.boolean().optional(),
+              activity:z.object({
+                state:z.enum(["idle","queued","thinking","searching","reading_sources","synthesizing","generating","building","completed","failed","cancelled"]),
+                detail:z.string().optional(),
+                label:z.string().optional(),
+                timestamp:z.number().optional(),
+                sourceCount:z.number().int().nonnegative().optional(),
+                fileCount:z.number().int().nonnegative().optional(),
+              }).optional(),
+            }).parse(JSON.parse(line));
+            if(chunk.activity){
+              options.onActivity?.({
+                state: chunk.activity.state as ActivityState,
+                detail: chunk.activity.detail || chunk.activity.state,
+                label: chunk.activity.label,
+                timestamp: chunk.activity.timestamp ?? Date.now(),
+                sourceCount: chunk.activity.sourceCount,
+                fileCount: chunk.activity.fileCount,
+              });
+            }
+            if(chunk.error)throw new Error(chunk.error || "Model generation failed. Retry the request.");
             if(chunk.token){output+=chunk.token;if(output.length>2000000)throw new Error("Model output exceeded the supported limit.");options.onToken?.(chunk.token);}
           };
           while(true){const {value,done}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const lines=pending.split(/\r?\n/);pending=lines.pop()??"";for(const line of lines)parseLine(line);}
@@ -806,6 +830,7 @@ export class AyatrisyaModelClient implements ModelTransport {
         }
 
         if(type.includes("application/json")) {
+          options.onActivity?.({ state: "generating", detail: "Response received", timestamp: Date.now() });
           options.onToken?.(finalText);
         }
         return finalText;

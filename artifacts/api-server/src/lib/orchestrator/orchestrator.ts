@@ -4,6 +4,27 @@ import { normalizeUniversalResponse } from "../response-protocol/normalizer";
 import type { UniversalResponse } from "../response-protocol/schema";
 import { searchInternet, shouldSearchInternet, type SearchResult } from "../web-search";
 
+export type BackendActivityState =
+  | "idle"
+  | "queued"
+  | "thinking"
+  | "searching"
+  | "reading_sources"
+  | "synthesizing"
+  | "generating"
+  | "building"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface BackendActivityEvent {
+  state: BackendActivityState;
+  detail: string;
+  timestamp: number;
+  sourceCount?: number;
+  fileCount?: number;
+}
+
 export interface OrchestrationInput {
   messages: Array<{
     role: "user" | "assistant";
@@ -27,6 +48,7 @@ export interface OrchestrationInput {
     memorySummary?: string;
     instructions?: string;
   };
+  onActivity?: (event: BackendActivityEvent) => void;
 }
 
 export interface OrchestratedContext {
@@ -42,6 +64,11 @@ export class ConversationalOrchestrator {
    */
   async prepareContext(input: OrchestrationInput): Promise<OrchestratedContext> {
     const lastUserMsg = [...input.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    input.onActivity?.({
+      state: "thinking",
+      detail: "Request received",
+      timestamp: Date.now(),
+    });
     const classification = classifyConversationIntent(lastUserMsg, input.messages);
 
     let webSearchResults: SearchResult[] = [];
@@ -49,19 +76,42 @@ export class ConversationalOrchestrator {
 
     // Run real web search if needed or research intent detected
     if (classification.intent === "research_query" || shouldSearchInternet(lastUserMsg)) {
+      input.onActivity?.({
+        state: "searching",
+        detail: "Web search started",
+        timestamp: Date.now(),
+      });
       try {
         const results = await searchInternet(lastUserMsg, 5);
         if (results && results.length > 0) {
           webSearchResults = results;
+          input.onActivity?.({
+            state: "reading_sources",
+            detail: `${results.length} source${results.length === 1 ? "" : "s"} retrieved`,
+            sourceCount: results.length,
+            timestamp: Date.now(),
+          });
           webSearchContext =
             "\n\nLive Internet Search Results:\n" +
             results.map((r, i) => `[${i + 1}] "${r.title}": ${r.snippet} (Source: ${r.link})`).join("\n") +
             "\n\nCRITICAL INSTRUCTION FOR SOURCES CITATION:\n" +
             "Use the live web search results above to provide accurate, up-to-date facts. At the very end of your response, you MUST ALWAYS provide a dedicated '### 🌐 Sources & References' section with numbered markdown links to all consulted sources.";
+          input.onActivity?.({
+            state: "synthesizing",
+            detail: "Sources analyzed",
+            sourceCount: results.length,
+            timestamp: Date.now(),
+          });
         }
       } catch (err) {
         // Fall back gracefully if search fails
       }
+    } else if (classification.intent === "code_generation") {
+      input.onActivity?.({
+        state: "building",
+        detail: "Preparing code & project structure",
+        timestamp: Date.now(),
+      });
     }
 
     const orchestratorInstructions = buildOrchestratorInstructions(classification);
