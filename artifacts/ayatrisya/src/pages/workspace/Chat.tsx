@@ -333,7 +333,11 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     setAtBottom(true);
     setBusy(true); setStreamFor(cid); setStream(''); setError('');
     activityMachine.reset();
-    activityMachine.dispatchActivity({ state: 'queued', detail: 'Request queued', timestamp: Date.now() });
+    activityMachine.dispatchActivity({
+      state: 'thinking',
+      detail: files.length > 0 ? `Analyzing ${files.length} attachment(s)...` : 'Preparing response...',
+      timestamp: Date.now(),
+    });
     try {
       // Intelligent Memory 2.0 Context Construction (multi-factor ranking, token budget, cross-conversation)
       let contextPkg: MemoryContextPackage = {
@@ -1112,7 +1116,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         <div className="chat-composer-dock safe-b shrink-0 z-10 sticky bottom-0 bg-[#101116]/80 backdrop-blur-md px-3 pt-3 pb-3 sm:px-6">
           <div className="chat-composer-wrap chat-fluid-column">
             {id && !available && <p className="chat-model-footnote" data-testid="status-model-local-only">Selected model unavailable. New messages are saved locally and not sent.</p>}
-            {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
+            {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Max 623 MB per file · Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
             {contextTelemetry && (
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500" data-testid="chat-context-telemetry">
                 <span>

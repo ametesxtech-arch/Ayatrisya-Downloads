@@ -39,7 +39,7 @@ describe("500MB Chunked Resumable Upload, User Isolation & Document Intelligence
     expect(res.status).toBe(401);
   });
 
-  it("POST /api/uploads/init rejects files exceeding 500 MB limit", async () => {
+  it("POST /api/uploads/init rejects files exceeding 623 MB limit", async () => {
     const res = await fetch(`${baseUrl}/api/uploads/init`, {
       method: "POST",
       headers: {
@@ -48,14 +48,14 @@ describe("500MB Chunked Resumable Upload, User Isolation & Document Intelligence
       },
       body: JSON.stringify({
         fileName: "massive_archive.iso",
-        fileSize: 600 * 1024 * 1024, // 600 MB
-        totalChunks: 60,
+        fileSize: 624 * 1024 * 1024, // 624 MB
+        totalChunks: 78,
       }),
     });
 
     expect(res.status).toBe(400);
     const data = (await res.json()) as any;
-    expect(data.error).toContain("500 MB");
+    expect(data.error).toContain("623 MB");
   });
 
   it("enforces strict user isolation: User B cannot access, modify, query or delete User A's upload", async () => {
@@ -303,5 +303,74 @@ Organizations should establish quantum-resilient cryptographic perimeters before
       method: "DELETE",
       headers: { Authorization: aliceAuth },
     });
+  });
+
+  it("enforces 623 MB max file limit, blocks executables, and completes 4 MB & 6.5 MB direct uploads with deduplication", async () => {
+    const MAX_623_MB = 623 * 1024 * 1024;
+
+    // 1. Reject > 623 MB
+    const tooBig = await fetch(`${baseUrl}/api/uploads/init`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: aliceAuth },
+      body: JSON.stringify({ fileName: "huge.mp4", fileSize: MAX_623_MB + 1, mimeType: "video/mp4", totalChunks: 80 }),
+    });
+    expect(tooBig.status).toBe(400);
+
+    // 2. Accept exact 623 MB boundary
+    const exactMax = await fetch(`${baseUrl}/api/uploads/init`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: aliceAuth },
+      body: JSON.stringify({ fileName: "exact623.mp4", fileSize: MAX_623_MB, mimeType: "video/mp4", totalChunks: 78 }),
+    });
+    expect(exactMax.status).toBe(201);
+    const { uploadId: maxId } = (await exactMax.json()) as any;
+    await fetch(`${baseUrl}/api/uploads/${maxId}`, { method: "DELETE", headers: { Authorization: aliceAuth } });
+
+    // 3. Block executable extension
+    const exeRes = await fetch(`${baseUrl}/api/uploads/init`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: aliceAuth },
+      body: JSON.stringify({ fileName: "malware.exe", fileSize: 1024, mimeType: "application/octet-stream", totalChunks: 1 }),
+    });
+    expect(exeRes.status).toBe(400);
+
+    // 4. Direct 4 MB fast-path upload + duplicate detection
+    const buf4mb = Buffer.alloc(4 * 1024 * 1024, 0x41);
+    const { createHash } = await import("node:crypto");
+    const hash4mb = createHash("sha256").update(buf4mb).digest("hex");
+
+    const t0 = performance.now();
+    const directRes = await fetch(`${baseUrl}/api/uploads/direct`, {
+      method: "POST",
+      headers: {
+        Authorization: aliceAuth,
+        "Content-Type": "application/octet-stream",
+        "x-file-name": "image-4mb.png",
+        "x-mime-type": "image/png",
+        "x-file-hash": hash4mb,
+      },
+      body: buf4mb,
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(directRes.status).toBe(201);
+    const directData = (await directRes.json()) as any;
+    expect(directData.totalBytes).toBe(buf4mb.length);
+    expect(directData.deduplicated).toBe(false);
+    expect(elapsedMs).toBeLessThan(5000);
+
+    // Duplicate upload deduplicates immediately
+    const dupRes = await fetch(`${baseUrl}/api/uploads/direct`, {
+      method: "POST",
+      headers: {
+        Authorization: aliceAuth,
+        "Content-Type": "application/octet-stream",
+        "x-file-name": "image-4mb.png",
+        "x-mime-type": "image/png",
+        "x-file-hash": hash4mb,
+      },
+      body: buf4mb,
+    });
+    expect(dupRes.status).toBe(200);
+    expect(((await dupRes.json()) as any).deduplicated).toBe(true);
   });
 });

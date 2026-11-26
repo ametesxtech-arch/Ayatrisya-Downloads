@@ -42,7 +42,7 @@ router.post("/uploads/init", async (req: Request, res: Response) => {
   }
 
   try {
-    const { uploadId, session } = globalUploadEngine.initSession({
+    const { uploadId, session, deduplicated } = globalUploadEngine.initSession({
       fileName: parsed.data.fileName,
       fileSize: parsed.data.fileSize,
       mimeType: parsed.data.mimeType,
@@ -51,16 +51,80 @@ router.post("/uploads/init", async (req: Request, res: Response) => {
       userId: uid,
     });
 
-    res.status(201).json({
+    res.status(deduplicated ? 200 : 201).json({
       success: true,
       uploadId,
+      deduplicated: Boolean(deduplicated),
       fileName: session.fileName,
       fileSize: session.fileSize,
       totalChunks: session.totalChunks,
+      maxFileSize: 623 * 1024 * 1024,
       status: session.status,
     });
   } catch (err: any) {
     res.status(400).json({ error: err?.message || "Failed to initialize upload session" });
+  }
+});
+
+// 1b. POST /api/uploads/direct — Single-request fast path for small files (<= 8 MB)
+const directRawParser = express.raw({ type: "*/*", limit: "10mb" });
+
+router.post("/uploads/direct", directRawParser, async (req: Request, res: Response) => {
+  const uid = await verifiedFirebaseUid(req, res, authMessages);
+  if (!uid) return;
+
+  const fileName = String(req.headers["x-file-name"] || "upload.bin");
+  const mimeType = String(req.headers["x-mime-type"] || "application/octet-stream");
+  const clientHash = typeof req.headers["x-file-hash"] === "string" ? req.headers["x-file-hash"] : undefined;
+  const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+
+  if (buffer.length === 0) {
+    res.status(400).json({ error: "Empty file payload provided." });
+    return;
+  }
+
+  try {
+    const { uploadId, deduplicated } = globalUploadEngine.initSession({
+      fileName,
+      fileSize: buffer.length,
+      mimeType,
+      totalChunks: 1,
+      clientHash,
+      userId: uid,
+    });
+
+    if (!deduplicated) {
+      await globalUploadEngine.saveChunk({
+        uploadId,
+        userId: uid,
+        chunkIndex: 0,
+        chunkBuffer: buffer,
+        chunkChecksum: clientHash,
+      });
+      const assembled = await globalUploadEngine.assembleFile(uploadId, uid);
+      res.status(201).json({
+        success: true,
+        uploadId,
+        deduplicated: false,
+        fileName,
+        totalBytes: assembled.totalBytes,
+        sha256: assembled.sha256,
+        status: "completed",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      uploadId,
+      deduplicated: true,
+      fileName,
+      totalBytes: buffer.length,
+      sha256: clientHash,
+      status: "completed",
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || "Direct upload failed." });
   }
 });
 

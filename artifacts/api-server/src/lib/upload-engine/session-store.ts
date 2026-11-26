@@ -3,11 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-export const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB max limit
+export const MAX_FILE_SIZE = Number(process.env.AYATRISYA_MAX_UPLOAD_BYTES) || 623 * 1024 * 1024; // 623 MB max limit
+export const MAX_AGGREGATE_UPLOAD_SIZE = 1246 * 1024 * 1024; // 1,246 MB aggregate limit
 export const MAX_CHUNK_SIZE = 15 * 1024 * 1024; // 15 MB max per chunk
 export const SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour TTL
-export const MAX_GLOBAL_STAGING_BYTES = 1500 * 1024 * 1024; // 1.5 GB global buffer cap
-export const MAX_USER_CONCURRENT_UPLOADS = 2; // 2 concurrent uploads per user
+export const MAX_GLOBAL_STAGING_BYTES = 2500 * 1024 * 1024; // 2.5 GB global buffer cap
+export const MAX_USER_CONCURRENT_UPLOADS = 4; // 4 concurrent uploads per user
+
+const BLOCKED_EXECUTABLE_EXTS = new Set(["exe", "bat", "cmd", "sh", "ps1", "msi", "dll", "vbs", "scr"]);
 
 export interface UploadSession {
   uploadId: string;
@@ -51,13 +54,37 @@ export class UploadEngine {
     totalChunks: number;
     userId?: string;
     clientHash?: string;
-  }): { uploadId: string; session: UploadSession } {
+  }): { uploadId: string; session: UploadSession; deduplicated?: boolean } {
+    const ext = path.extname(params.fileName).replace(/^\./, "").toLowerCase();
+    if (BLOCKED_EXECUTABLE_EXTS.has(ext)) {
+      throw new Error(`Executable file type '.${ext}' is blocked for security.`);
+    }
+
+    if (params.fileSize <= 0) {
+      throw new Error("File size must be greater than 0 bytes.");
+    }
+
     if (params.fileSize > MAX_FILE_SIZE) {
-      throw new Error(`File size ${params.fileSize} bytes exceeds maximum permitted 500 MB limit.`);
+      throw new Error(`File size ${params.fileSize} bytes exceeds maximum permitted 623 MB limit.`);
     }
 
     if (params.totalChunks < 1) {
       throw new Error("Total chunks must be at least 1.");
+    }
+
+    // Duplicate detection by SHA-256 hash per user
+    if (params.clientHash && params.userId) {
+      for (const existing of this.sessions.values()) {
+        if (
+          existing.userId === params.userId &&
+          existing.status === "completed" &&
+          existing.finalHash?.toLowerCase() === params.clientHash.toLowerCase() &&
+          existing.assembledFilePath &&
+          fs.existsSync(existing.assembledFilePath)
+        ) {
+          return { uploadId: existing.uploadId, session: existing, deduplicated: true };
+        }
+      }
     }
 
     // 1. Check Global Staging Quota
@@ -181,10 +208,21 @@ export class UploadEngine {
         throw new Error(`Missing expected chunk file ${i}.`);
       }
 
-      const chunkData = await fs.promises.readFile(chunkPath);
-      hash.update(chunkData);
-      writeStream.write(chunkData);
-      totalWritten += chunkData.length;
+      // Stream each chunk in 64 KB buffers so 623 MB assembly uses constant memory
+      await new Promise<void>((resolve, reject) => {
+        const rs = fs.createReadStream(chunkPath, { highWaterMark: 64 * 1024 });
+        rs.on("data", (chunk: Buffer | string) => {
+          const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+          hash.update(buf);
+          totalWritten += buf.length;
+          if (!writeStream.write(buf)) {
+            rs.pause();
+            writeStream.once("drain", () => rs.resume());
+          }
+        });
+        rs.on("error", reject);
+        rs.on("end", resolve);
+      });
 
       // Clean up part immediately to free disk space
       try {
