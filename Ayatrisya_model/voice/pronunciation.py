@@ -2,11 +2,21 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Dict
+from typing import Dict, Tuple
 
 # Custom AyatrisyaVoiceTransformer uses a UTF-8 byte vocabulary (0..255).
 # It does NOT accept raw IPA phoneme tokens, so all normalization emits clean UTF-8 spoken text.
 MODEL_ACCEPTS_IPA_PHONEMES = False
+
+# Official Authoritative Brand Pronunciation Dictionary
+# Ametesx: "Ah-meh-teks" (3 syllables, primary stress on first syllable)
+# Ayatrisya: "Ah-yah-tris-yah" (4 syllables, primary stress on first syllable)
+OFFICIAL_BRAND_READINGS: Dict[str, Tuple[str, str]] = {
+    "ametesx": ("Ah-meh-teks", "Ah-meh-teks's"),
+    "ayatrisya": ("Ah-yah-tris-yah", "Ah-yah-tris-yah's"),
+}
+
+_BRAND_PATTERN = re.compile(r"\b(ametesx|ayatrisya)('s|’s)?\b", re.IGNORECASE)
 
 _ONES = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -30,9 +40,18 @@ _TECH_MAP: Dict[str, str] = {
     "oauth": "O Auth",
     "pytorch": "Pie Torch",
     "fastapi": "Fast A P I",
-    "ayatrisya": "Ayatrishya",
-    "ametesx": "Ahmetex",
 }
+
+
+def apply_brand_pronunciation(text: str) -> str:
+    """Applies authoritative brand pronunciation for Ametesx and Ayatrisya (case-insensitive, with possessives)."""
+    def _replace(match: re.Match[str]) -> str:
+        brand_lower = match.group(1).lower()
+        possessive = match.group(2)
+        base_reading, poss_reading = OFFICIAL_BRAND_READINGS[brand_lower]
+        return poss_reading if possessive else base_reading
+
+    return _BRAND_PATTERN.sub(_replace, text)
 
 
 def number_to_words(n: int) -> str:
@@ -55,6 +74,9 @@ def normalize_for_ayatrisya_tts(raw_text: str, language: str = "en") -> str:
     text = (raw_text or "").strip()
     if not text:
         return ""
+
+    # 1. Authoritative brand pronunciation (case-insensitive, inside sentences, with possessives)
+    text = apply_brand_pronunciation(text)
 
     lang = (language or "en").lower().split("-")[0]
     if lang == "en":

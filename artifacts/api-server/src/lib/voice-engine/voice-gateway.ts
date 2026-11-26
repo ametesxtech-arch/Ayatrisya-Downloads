@@ -34,9 +34,19 @@ export interface VoiceGatewayMetrics {
   lastWorkerCheckAt: number;
 }
 
-const DEFAULT_WORKER_URL = (process.env.AYATRISYA_VOICE_WORKER_URL || "http://127.0.0.1:8001").replace(/\/+$/, "");
-const AMETESX_VOICE_ENGINE_URL = (process.env.AMETESX_VOICE_ENGINE_URL || "http://127.0.0.1:8001").replace(/\/+$/, "");
-const AMETESX_VOICE_API_KEY = process.env.AMETESX_VOICE_API_KEY || "amx_ayatrisya_secret_991";
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const ENABLE_LOCAL_TTS = !IS_PRODUCTION && process.env.ENABLE_LOCAL_TTS === "true";
+const TTS_CLOUD_ENDPOINT = (
+  process.env.TTS_CLOUD_ENDPOINT ||
+  process.env.HF_TTS_SPACE ||
+  "https://grpax-ayatrisya-voice.hf.space"
+).replace(/\/+$/, "");
+const TTS_API_KEY = process.env.TTS_API_KEY || process.env.HF_TOKEN || "";
+const TTS_TIMEOUT_MS = Math.max(2000, Number(process.env.TTS_TIMEOUT || 15000));
+const TTS_MAX_RETRIES = Math.max(0, Math.min(4, Number(process.env.TTS_MAX_RETRIES || 2)));
+const LOCAL_DEV_WORKER_URL = ENABLE_LOCAL_TTS
+  ? (process.env.AYATRISYA_VOICE_WORKER_URL || "http://127.0.0.1:8001").replace(/\/+$/, "")
+  : "";
 const PROFILES_STORE_PATH =
   process.env.AYATRISYA_VOICE_PROFILES_PATH ||
   path.resolve(process.cwd(), ".ayatrisya-voice-profiles.json");
@@ -95,44 +105,76 @@ export function getVoiceGatewayMetrics(): VoiceGatewayMetrics {
   return { ...metricsState };
 }
 
+export class CloudTtsError extends Error {
+  constructor(
+    public readonly category: "cold_start" | "timeout" | "service_unavailable" | "inference_failure",
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CloudTtsError";
+  }
+}
+
 export async function checkVoiceWorkerHealth(): Promise<{
   workerReachable: boolean;
   workerUrl: string;
+  mode: "production_cloud" | "development";
+  statusCategory: "ready" | "cold_start" | "unavailable";
   capabilities: Record<string, unknown> | null;
 }> {
-  // Check D:\vocal models (Ametesx Voice Engine) first
-  try {
-    const amxRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/models`, {
-      headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
-      signal: AbortSignal.timeout(1500),
-    });
-    if (amxRes.ok) {
-      const capabilities = (await amxRes.json()) as Record<string, unknown>;
-      metricsState.lastWorkerStatus = "ready";
-      metricsState.lastWorkerCheckAt = Date.now();
-      return { workerReachable: true, workerUrl: AMETESX_VOICE_ENGINE_URL, capabilities };
-    }
-  } catch {
-    // Fall through to AyatrisyaVoiceTransformer worker check
+  const targetUrl = ENABLE_LOCAL_TTS && LOCAL_DEV_WORKER_URL ? LOCAL_DEV_WORKER_URL : TTS_CLOUD_ENDPOINT;
+  if (!targetUrl || (IS_PRODUCTION && /(127\.0\.0\.1|localhost)/i.test(targetUrl))) {
+    metricsState.lastWorkerStatus = "unreachable";
+    metricsState.lastWorkerCheckAt = Date.now();
+    return {
+      workerReachable: false,
+      workerUrl: "",
+      mode: IS_PRODUCTION ? "production_cloud" : "development",
+      statusCategory: "unavailable",
+      capabilities: null,
+    };
   }
 
   try {
-    const res = await fetch(`${DEFAULT_WORKER_URL}/capabilities`, {
-      signal: AbortSignal.timeout(1500),
+    const headers: Record<string, string> = {};
+    if (TTS_API_KEY) headers["Authorization"] = `Bearer ${TTS_API_KEY}`;
+    const res = await fetch(`${targetUrl}/health`, {
+      headers,
+      signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) {
-      metricsState.lastWorkerStatus = "unreachable";
+    if (res.ok) {
+      const capabilities = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      metricsState.lastWorkerStatus = "ready";
       metricsState.lastWorkerCheckAt = Date.now();
-      return { workerReachable: false, workerUrl: DEFAULT_WORKER_URL, capabilities: null };
+      return {
+        workerReachable: true,
+        workerUrl: targetUrl,
+        mode: IS_PRODUCTION ? "production_cloud" : "development",
+        statusCategory: "ready",
+        capabilities,
+      };
     }
-    const capabilities = (await res.json()) as Record<string, unknown>;
-    metricsState.lastWorkerStatus = "ready";
+    const statusCategory = res.status === 503 || res.status === 504 ? "cold_start" : "unavailable";
+    metricsState.lastWorkerStatus = "unreachable";
     metricsState.lastWorkerCheckAt = Date.now();
-    return { workerReachable: true, workerUrl: DEFAULT_WORKER_URL, capabilities };
+    return {
+      workerReachable: false,
+      workerUrl: targetUrl,
+      mode: IS_PRODUCTION ? "production_cloud" : "development",
+      statusCategory,
+      capabilities: null,
+    };
   } catch {
     metricsState.lastWorkerStatus = "unreachable";
     metricsState.lastWorkerCheckAt = Date.now();
-    return { workerReachable: false, workerUrl: DEFAULT_WORKER_URL, capabilities: null };
+    return {
+      workerReachable: false,
+      workerUrl: targetUrl,
+      mode: IS_PRODUCTION ? "production_cloud" : "development",
+      statusCategory: "unavailable",
+      capabilities: null,
+    };
   }
 }
 
@@ -202,108 +244,137 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
     req.phoneticPreprocess !== false ? normalizePhoneticsForSpeech(req.text) : req.text.trim();
   const engine = req.engine || "auto";
 
-  // 1. Try D:\vocal models (Ametesx Voice Engine) when running & engine !== "ayatrisya-model"
-  if (engine !== "ayatrisya-model") {
-    const profileMap: Record<string, string> = {
-      "ayatrisya-neural": "owner_male_v1",
-      "ayatrisya-professional": "owner_male_v1",
-      "ayatrisya-expressive": "owner_male_expressive_v1",
-      owner_male_v1: "owner_male_v1",
-      owner_male_expressive_v1: "owner_male_expressive_v1",
-      ametesx_system_assistant_v1: "ametesx_system_assistant_v1",
-    };
-    const amxProfile = profileMap[resolvedVoice] || "owner_male_v1";
-    const styleMap: Record<string, string> = {
-      balanced: "normal",
-      warm: "friendly",
-      professional: "professional",
-      expressive: "excited",
-      calm: "calm",
-    };
-    const amxStyle = styleMap[resolvedStyle] || "normal";
-    const amxLang = (resolvedLanguage || "en").split("-")[0].toLowerCase();
-
+  // 1. Optional Developer-Only Local TTS (strictly disabled in production)
+  if (ENABLE_LOCAL_TTS && LOCAL_DEV_WORKER_URL) {
     try {
-      const amxRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/tts/generate`, {
+      const localRes = await fetch(`${LOCAL_DEV_WORKER_URL}/v1/tts`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-API-Key": AMETESX_VOICE_API_KEY,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: normalizedText,
-          voice_profile_id: amxProfile,
-          language: ["en", "hi", "or"].includes(amxLang) ? amxLang : "en",
-          style: amxStyle,
-          output_format: "wav",
+          voice: resolvedVoice,
+          engine,
+          language: resolvedLanguage,
+          style: resolvedStyle,
           speed: resolvedSpeed,
+          pitch: resolvedPitch,
         }),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
       });
-
-      if (amxRes.ok) {
-        const buf = Buffer.from(await amxRes.arrayBuffer());
-        const ttfaMs = Math.round((performance.now() - t0) * 100) / 100;
-        metricsState.workerHits += 1;
-        metricsState.lastWorkerStatus = "ready";
-        recordTtfa(ttfaMs);
-        return {
-          buffer: buf,
-          mimeType: amxRes.headers.get("content-type") || "audio/wav",
-          engine: `ametesx-${amxRes.headers.get("x-provider") || "neural"}`,
-          ttfaMs,
-        };
+      if (localRes.ok) {
+        const buf = Buffer.from(await localRes.arrayBuffer());
+        const validation = validateAudioBuffer(buf);
+        if (validation.valid) {
+          const ttfaMs = Math.round((performance.now() - t0) * 100) / 100;
+          metricsState.workerHits += 1;
+          metricsState.lastWorkerStatus = "ready";
+          recordTtfa(ttfaMs);
+          return {
+            buffer: buf,
+            mimeType: localRes.headers.get("content-type") || "audio/wav",
+            engine: localRes.headers.get("x-speech-engine") || "ayatrisya-dev-local",
+            ttfaMs,
+          };
+        }
       }
     } catch {
-      // Fall through to AyatrisyaVoiceTransformer worker or local fallback
+      // Fall through to cloud endpoint or dev fallback
     }
   }
 
-  try {
-    const workerRes = await fetch(`${DEFAULT_WORKER_URL}/v1/tts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: normalizedText,
-        voice: resolvedVoice,
-        engine,
-        language: resolvedLanguage,
-        style: resolvedStyle,
-        speed: resolvedSpeed,
-        pitch: resolvedPitch,
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
+  // 2. Remote Cloud TTS Endpoint (Primary in Production, no localhost fallback)
+  const cloudEndpoint = TTS_CLOUD_ENDPOINT;
+  const isLocalHostUrl = /(127\.0\.0\.1|localhost)/i.test(cloudEndpoint);
+  if (IS_PRODUCTION && (!cloudEndpoint || isLocalHostUrl)) {
+    metricsState.failedRequests += 1;
+    throw new CloudTtsError(
+      "service_unavailable",
+      503,
+      "Cloud TTS endpoint is not configured for production (localhost is forbidden).",
+    );
+  }
 
-    if (workerRes.ok) {
-      const buf = Buffer.from(await workerRes.arrayBuffer());
-      const ttfaMs = Math.round((performance.now() - t0) * 100) / 100;
-      metricsState.workerHits += 1;
-      metricsState.lastWorkerStatus = "ready";
-      recordTtfa(ttfaMs);
-      return {
-        buffer: buf,
-        mimeType: workerRes.headers.get("content-type") || "audio/wav",
-        engine: workerRes.headers.get("x-speech-engine") || "ayatrisya-voice-v1",
-        ttfaMs,
-      };
+  if (cloudEndpoint && !isLocalHostUrl && process.env.NODE_ENV !== "test") {
+    let lastErr: CloudTtsError | null = null;
+    for (let attempt = 0; attempt <= TTS_MAX_RETRIES; attempt++) {
+      try {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (TTS_API_KEY) headers["Authorization"] = `Bearer ${TTS_API_KEY}`;
+
+        const cloudRes = await fetch(`${cloudEndpoint}/v1/tts`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            text: normalizedText,
+            voice: resolvedVoice,
+            language: resolvedLanguage,
+            style: resolvedStyle,
+            speed: resolvedSpeed,
+            pitch: resolvedPitch,
+          }),
+          signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
+        });
+
+        if (cloudRes.ok) {
+          const buf = Buffer.from(await cloudRes.arrayBuffer());
+          const validation = validateAudioBuffer(buf);
+          if (!validation.valid) {
+            throw new CloudTtsError("inference_failure", 502, validation.error || "Invalid audio returned by cloud TTS.");
+          }
+          const ttfaMs = Math.round((performance.now() - t0) * 100) / 100;
+          metricsState.workerHits += 1;
+          metricsState.lastWorkerStatus = "ready";
+          recordTtfa(ttfaMs);
+          return {
+            buffer: buf,
+            mimeType: cloudRes.headers.get("content-type") || "audio/wav",
+            engine: cloudRes.headers.get("x-speech-engine") || "ayatrisya-cloud-tts",
+            ttfaMs,
+          };
+        }
+
+        if (cloudRes.status === 503 || cloudRes.status === 504 || cloudRes.status === 429) {
+          lastErr = new CloudTtsError(
+            "cold_start",
+            503,
+            `Cloud TTS service is waking up or busy (HTTP ${cloudRes.status}). Please retry shortly.`,
+          );
+        } else {
+          lastErr = new CloudTtsError(
+            "inference_failure",
+            502,
+            `Cloud TTS inference failed with HTTP ${cloudRes.status}.`,
+          );
+          break;
+        }
+      } catch (err: any) {
+        if (err instanceof CloudTtsError) {
+          lastErr = err;
+        } else if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+          lastErr = new CloudTtsError("timeout", 504, "Cloud TTS request timed out.");
+        } else {
+          lastErr = new CloudTtsError("service_unavailable", 503, "Cloud TTS service is unreachable.");
+        }
+      }
+
+      if (attempt < TTS_MAX_RETRIES) {
+        await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
+      }
     }
 
-    if (engine === "ayatrisya-model") {
+    if (IS_PRODUCTION) {
       metricsState.failedRequests += 1;
-      throw new Error(`Primary AyatrisyaVoiceTransformer worker returned ${workerRes.status}`);
-    }
-  } catch (err: any) {
-    metricsState.lastWorkerStatus = "unreachable";
-    if (engine === "ayatrisya-model") {
-      metricsState.failedRequests += 1;
-      throw new Error(
-        `Primary AyatrisyaVoiceTransformer worker is unavailable: ${err?.message || "connection failed"}`,
-      );
+      metricsState.lastWorkerStatus = "unreachable";
+      throw lastErr || new CloudTtsError("service_unavailable", 503, "Cloud TTS unavailable.");
     }
   }
 
-  // Fallback to local Node WAV synthesizer when worker is not running and engine === "auto"
+  if (IS_PRODUCTION) {
+    metricsState.failedRequests += 1;
+    throw new CloudTtsError("service_unavailable", 503, "Cloud TTS endpoint is unavailable in production.");
+  }
+
+  // 3. Development/Test-only deterministic fallback (never reached in production)
   const persona: VoicePersona =
     resolvedVoice === "ayatrisya-professional" || resolvedVoice === "ayatrisya-expressive"
       ? resolvedVoice
@@ -320,7 +391,7 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
   return {
     buffer: wavBuffer,
     mimeType: "audio/wav",
-    engine: "ayatrisya-node-fallback",
+    engine: "ayatrisya-dev-fallback",
     ttfaMs,
   };
 }
@@ -431,62 +502,26 @@ export async function transcribeWithGateway(
   mimeType = "audio/wav",
   language?: string,
 ): Promise<{ ok: true; text: string; engine: string } | { ok: false; status: number; error: string }> {
-  // Check D:\vocal models (Ametesx Voice Engine) STT capability first
-  try {
-    const modelsRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/models`, {
-      headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
-      signal: AbortSignal.timeout(1500),
-    });
-    if (modelsRes.ok) {
-      const meta = (await modelsRes.json()) as any;
-      const sttProvider = meta?.models?.stt?.provider;
-      if (sttProvider && sttProvider !== "mock") {
-        const raw = Buffer.from(audioBase64.replace(/^data:[^;]+;base64,/, ""), "base64");
-        const form = new FormData();
-        form.append("audio_file", new Blob([raw], { type: mimeType }), "audio.wav");
-        if (language) form.append("language", language);
-        const sttRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/stt/transcribe`, {
-          method: "POST",
-          headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
-          body: form,
-          signal: AbortSignal.timeout(20000),
-        });
-        const sttData = (await sttRes.json().catch(() => ({}))) as any;
-        if (sttRes.ok && typeof sttData?.transcript === "string" && sttData.transcript.trim()) {
-          return { ok: true, text: sttData.transcript, engine: `ametesx-${sttProvider}` };
-        }
+  if (ENABLE_LOCAL_TTS && LOCAL_DEV_WORKER_URL) {
+    try {
+      const res = await fetch(`${LOCAL_DEV_WORKER_URL}/v1/stt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audioBase64, mimeType, language }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await res.json().catch(() => ({}))) as any;
+      if (res.ok && typeof data?.text === "string" && data.text.trim()) {
+        return { ok: true, text: data.text, engine: data.engine || "ayatrisya-stt" };
       }
-      return {
-        ok: false,
-        status: 503,
-        error: "Server STT is not configured with a live ASR model (currently mock-only). Use browser live speech recognition.",
-      };
+    } catch {
+      // Fall through to honest unavailable
     }
-  } catch {
-    // Fall through to AyatrisyaVoiceTransformer worker
   }
 
-  try {
-    const res = await fetch(`${DEFAULT_WORKER_URL}/v1/stt`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ audioBase64, mimeType, language }),
-      signal: AbortSignal.timeout(15000),
-    });
-    const data = (await res.json().catch(() => ({}))) as any;
-    if (res.ok && typeof data?.text === "string" && data.text.trim()) {
-      return { ok: true, text: data.text, engine: data.engine || "ayatrisya-stt" };
-    }
-    return {
-      ok: false,
-      status: res.status >= 400 ? res.status : 503,
-      error: data?.message || data?.error || "Server speech-to-text is unavailable.",
-    };
-  } catch {
-    return {
-      ok: false,
-      status: 503,
-      error: "Server speech-to-text worker is unavailable. Use live browser speech recognition or configure an ASR endpoint.",
-    };
-  }
+  return {
+    ok: false,
+    status: 503,
+    error: "Server speech-to-text is unavailable. Use browser live speech recognition or configure an ASR endpoint.",
+  };
 }

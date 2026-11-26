@@ -65,7 +65,25 @@ describe("Voice Intelligence & Speech Synthesis API", () => {
     expect(data.normalizedText).toContain("500 rupees");
     expect(data.normalizedText).toContain("percent");
     expect(data.normalizedText).toContain("A P I");
-    expect(data.normalizedText).toContain("Aaya-tree-sha");
+    expect(data.normalizedText).toContain("Ah-yah-tris-yah");
+  });
+
+  it("POST /api/voice/normalize applies official brand readings for Ametesx and Ayatrisya with possessives", async () => {
+    const res = await fetch(`${baseUrl}/api/voice/normalize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: userAuth,
+      },
+      body: JSON.stringify({
+        text: "Ametesx's platform powers Ayatrisya's voice, while unrelated words stay intact.",
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.normalizedText).toContain("Ah-meh-teks's platform powers Ah-yah-tris-yah's voice");
+    expect(data.normalizedText).toContain("unrelated words stay intact.");
   });
 
   it("POST /api/voice/synthesize returns valid 24kHz PCM WAV audio binary for authenticated user", async () => {

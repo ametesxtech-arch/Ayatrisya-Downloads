@@ -3,9 +3,9 @@
  * Normalizes technical terms, acronyms, math symbols, currency, and regional names.
  */
 
+const OFFICIAL_BRAND_PATTERN = /\b(ametesx|ayatrisya)('s|’s)?\b/gi;
+
 const PHONETIC_DICTIONARY: Record<string, string> = {
-  ayatrisya: "Aaya-tree-sha",
-  ametesx: "Ahmetex",
   bhubaneswar: "Bhubaneswar",
   odisha: "Odisha",
   namaste: "Namaste",
@@ -44,6 +44,12 @@ export function normalizePhoneticsForSpeech(rawText: string): string {
   if (!rawText) return "";
 
   let text = rawText;
+
+  // 0. Official Authoritative Brand Pronunciation (case-insensitive, with possessives)
+  text = text.replace(OFFICIAL_BRAND_PATTERN, (_m, brand: string, poss?: string) => {
+    const base = brand.toLowerCase() === "ametesx" ? "Ah-meh-teks" : "Ah-yah-tris-yah";
+    return poss ? `${base}'s` : base;
+  });
 
   // 1. Currency normalization
   text = text.replace(/₹\s*([0-9,.]+)/g, "$1 rupees");
