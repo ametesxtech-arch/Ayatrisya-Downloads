@@ -1,30 +1,34 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Mic,
-  Square,
-  Sparkles,
-  Volume2,
-  X,
-  Radio,
   AlertCircle,
-  RotateCcw,
   MessageSquare,
-  Search,
+  Mic,
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import {
+  cleanTextForSpeech,
   createSpeechRecognizer,
   requestMicrophoneAccess,
   speakText,
-  cleanTextForSpeech,
-  type SpeechRecognitionController,
   type SpeechPlayHandle,
+  type SpeechRecognitionController,
 } from './voice-utils';
+import { createMicAnalyser, playVoiceCue, type AudioAnalyserHandle } from './voice-audio-fx';
+import { VoiceOrbCanvas, type VoiceOrbState } from './VoiceOrbCanvas';
 import { modelClient } from '@/ai/client';
 import { applyPersonalization } from '@/ai/personalization';
 import { usePrefs } from '@/hooks/use-prefs';
 import { repository } from '@/storage/repository';
 import { IntelligentMemoryContextManager } from '@/storage/intelligent-memory-context-manager';
-import { LiquidGlassOrb } from '../liquid-glass-orb';
 
 interface SpeechToSpeechModalProps {
   conversationId: string;
@@ -33,7 +37,24 @@ interface SpeechToSpeechModalProps {
   onClose: () => void;
 }
 
-type StsState = 'idle' | 'listening' | 'thinking' | 'searching' | 'speaking' | 'error';
+export type StsState = VoiceOrbState;
+
+interface TranscriptEntry {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  isPartial?: boolean;
+}
+
+const STATE_LABELS: Record<StsState, { title: string; subtitle: string }> = {
+  idle: { title: 'Ready', subtitle: 'Tap the orb or press Space to speak' },
+  listening: { title: 'Listening', subtitle: 'Speak naturally — tap orb when finished' },
+  transcribing: { title: 'Transcribing', subtitle: 'Finalizing your spoken words' },
+  thinking: { title: 'Thinking', subtitle: 'Understanding your message' },
+  speaking: { title: 'Speaking', subtitle: 'Tap orb anytime to interrupt' },
+  reconnecting: { title: 'Reconnecting', subtitle: 'Restoring voice connection...' },
+  error: { title: 'Connection Issue', subtitle: 'Voice pipeline paused' },
+};
 
 export function SpeechToSpeechModal({
   conversationId,
@@ -43,101 +64,65 @@ export function SpeechToSpeechModal({
 }: SpeechToSpeechModalProps) {
   const { prefs } = usePrefs();
   const [state, setState] = useState<StsState>('idle');
-  const [userTranscript, setUserTranscript] = useState('');
-  const [assistantReply, setAssistantReply] = useState('');
+  const [partialUserText, setPartialUserText] = useState('');
+  const [streamingAssistantText, setStreamingAssistantText] = useState('');
+  const [transcriptTurns, setTranscriptTurns] = useState<TranscriptEntry[]>(() =>
+    history.slice(-6).map((h, i) => ({
+      id: `init_${i}`,
+      role: h.role,
+      text: h.role === 'assistant' ? cleanTextForSpeech(h.content) : h.content,
+    })),
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [autoListenAfterSpeech, setAutoListenAfterSpeech] = useState(true);
-  const [audioLevel, setAudioLevel] = useState(0.55);
+  const [soundEffectsEnabled, setSoundEffectsEnabled] = useState(true);
+  const [isPaused, setIsPaused] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
+  const [reducedMotion, setReducedMotion] = useState(() =>
+    Boolean(prefs.reducedMotion) ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches),
+  );
 
   const recognizerRef = useRef<SpeechRecognitionController | null>(null);
   const speechHandleRef = useRef<SpeechPlayHandle | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const micAnalyserRef = useRef<AudioAnalyserHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const localHistoryRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>(history);
   const isMountedRef = useRef(true);
   const autoListenTimerRef = useRef<number | null>(null);
   const autoListenRef = useRef(autoListenAfterSpeech);
+  const soundFxRef = useRef(soundEffectsEnabled);
+  const speakCadenceRef = useRef(0);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const stateRef = useRef<StsState>(state);
+  const partialTextRef = useRef(partialUserText);
+
   autoListenRef.current = autoListenAfterSpeech;
+  soundFxRef.current = soundEffectsEnabled;
+  stateRef.current = state;
+  partialTextRef.current = partialUserText;
 
-  // Stop everything on unmount
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      cleanupAll();
-    };
-  }, []);
-
-  // Audio level tracking for listening & speaking envelopes
-  useEffect(() => {
-    if (state === 'listening' && streamRef.current) {
-      let rafId: number;
-      let audioCtx: AudioContext | null = null;
-      try {
-        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioContextClass) {
-          audioCtx = new AudioContextClass();
-          const source = audioCtx.createMediaStreamSource(streamRef.current);
-          const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 64;
-          source.connect(analyser);
-          const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-          const tick = () => {
-            if (!isMountedRef.current) return;
-            analyser.getByteFrequencyData(dataArray);
-            let sum = 0;
-            for (let i = 0; i < dataArray.length; i++) {
-              sum += dataArray[i];
-            }
-            const avg = sum / (dataArray.length * 255);
-            const normalized = Math.min(1, Math.max(0.15, avg * 3.2));
-            setAudioLevel(normalized);
-            rafId = requestAnimationFrame(tick);
-          };
-          tick();
-        }
-      } catch {
-        setAudioLevel(0.55);
-      }
-      return () => {
-        if (rafId) cancelAnimationFrame(rafId);
-        if (audioCtx && audioCtx.state !== 'closed') {
-          try {
-            void audioCtx.close();
-          } catch {}
-        }
-      };
-    } else if (state === 'speaking') {
-      let rafId: number;
-      let t = 0;
-      const tick = () => {
-        if (!isMountedRef.current) return;
-        t += 0.08;
-        const speechEnvelope = 0.55 + Math.sin(t * 3.1) * 0.2 + Math.sin(t * 7.4) * 0.12;
-        setAudioLevel(Math.min(1, Math.max(0.2, speechEnvelope)));
-        rafId = requestAnimationFrame(tick);
-      };
-      tick();
-      return () => {
-        if (rafId) cancelAnimationFrame(rafId);
-      };
-    } else {
-      setAudioLevel(0.55);
-      return undefined;
-    }
-  }, [state]);
-
-  const cleanupAll = () => {
+  const cleanupMediaAndAudio = useCallback(() => {
     if (autoListenTimerRef.current !== null) {
       clearTimeout(autoListenTimerRef.current);
       autoListenTimerRef.current = null;
     }
     if (recognizerRef.current) {
       recognizerRef.current.abort();
+      recognizerRef.current = null;
     }
     if (speechHandleRef.current) {
       speechHandleRef.current.stop();
+      speechHandleRef.current = null;
+    }
+    if (micAnalyserRef.current) {
+      micAnalyserRef.current.cleanup();
+      micAnalyserRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -145,44 +130,234 @@ export function SpeechToSpeechModal({
     }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
-  };
+    speakCadenceRef.current = 0;
+  }, []);
 
-  const startListening = async () => {
-    // Barge-in: Stop any speaking or processing immediately
+  useEffect(() => {
+    isMountedRef.current = true;
+    playVoiceCue('start', soundFxRef.current);
+
+    const onOnline = () => {
+      setIsOnline(true);
+      setState((prev) => (prev === 'reconnecting' ? 'idle' : prev));
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setState((prev) => (prev === 'thinking' ? 'reconnecting' : prev));
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      cleanupMediaAndAudio();
+    };
+  }, [cleanupMediaAndAudio]);
+
+  // Keep newest spoken transcript visible without layout jumps
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'end' });
+  }, [transcriptTurns.length, partialUserText, streamingAssistantText, reducedMotion]);
+
+  // Smooth decay for speaking cadence when not actively playing
+  useEffect(() => {
+    if (state !== 'speaking' || isPaused) {
+      speakCadenceRef.current = 0;
+      return undefined;
+    }
+    let rafId = 0;
+    let phase = 0;
+    const tick = () => {
+      phase += 0.14;
+      const base = 0.42 + Math.abs(Math.sin(phase)) * 0.35 + Math.abs(Math.sin(phase * 2.3)) * 0.18;
+      speakCadenceRef.current = Math.min(1, base);
+      rafId = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(rafId);
+  }, [state, isPaused]);
+
+  const getOrbAmplitude = useCallback((): number => {
+    if (stateRef.current === 'listening' && micAnalyserRef.current) {
+      return micAnalyserRef.current.getAmplitude();
+    }
+    if (stateRef.current === 'speaking') {
+      return speakCadenceRef.current;
+    }
+    return 0;
+  }, []);
+
+  const handleUserUtterance = useCallback(
+    async (userPrompt: string) => {
+      const cleanPrompt = userPrompt.trim();
+      if (!cleanPrompt) {
+        setState('idle');
+        return;
+      }
+
+      setState('transcribing');
+      setPartialUserText('');
+      setTranscriptTurns((prev) => [
+        ...prev,
+        { id: `u_${Date.now()}`, role: 'user', text: cleanPrompt },
+      ]);
+
+      localHistoryRef.current = [...localHistoryRef.current, { role: 'user', content: cleanPrompt }];
+      void onNewMessage('user', cleanPrompt);
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setState('reconnecting');
+        setErrorMessage('Network disconnected. Reconnect to continue your voice conversation.');
+        return;
+      }
+
+      setState('thinking');
+      setStreamingAssistantText('');
+
+      const ac = new AbortController();
+      abortControllerRef.current = ac;
+
+      try {
+        let personalizedMessages = localHistoryRef.current;
+        if (prefs.personalization.enabled && prefs.personalization.useMemory) {
+          try {
+            const memoryMgr = new IntelligentMemoryContextManager(repository);
+            const ctxPkg = await memoryMgr.buildContextPackage(cleanPrompt, {
+              currentConversationId: conversationId,
+            });
+            personalizedMessages = applyPersonalization(localHistoryRef.current, prefs.personalization, {
+              memories: ctxPkg.rankedMemories,
+              memorySummary: ctxPkg.summaryContext,
+              knowledgePassages: ctxPkg.knowledgePassages,
+              pastConversationExcerpts: ctxPkg.pastConversationExcerpts,
+            });
+          } catch {
+            // Continue safely without blocking voice turn
+          }
+        }
+
+        const job = modelClient.submitJob({
+          kind: 'chat',
+          messages: personalizedMessages,
+          options: {
+            model: prefs.model,
+            mode: prefs.mode,
+            signal: ac.signal,
+            onToken: (tok) => {
+              if (!isMountedRef.current || ac.signal.aborted) return;
+              setStreamingAssistantText((prev) => prev + tok);
+            },
+          },
+        });
+
+        const response = await job.result;
+        if (ac.signal.aborted || !isMountedRef.current) return;
+
+        if (
+          prefs.personalization.enabled &&
+          prefs.personalization.useMemory &&
+          prefs.personalization.autoMemoryCollection !== false
+        ) {
+          void (async () => {
+            try {
+              const memoryMgr = new IntelligentMemoryContextManager(repository);
+              await memoryMgr.processTurnAndExtractMemories(cleanPrompt, response, { conversationId });
+            } catch {}
+          })();
+        }
+
+        const spokenClean = cleanTextForSpeech(response);
+        setStreamingAssistantText('');
+        setTranscriptTurns((prev) => [
+          ...prev,
+          { id: `a_${Date.now()}`, role: 'assistant', text: spokenClean || response },
+        ]);
+        localHistoryRef.current = [...localHistoryRef.current, { role: 'assistant', content: response }];
+        void onNewMessage('assistant', response);
+
+        setState('speaking');
+        setIsPaused(false);
+        const handle = speakText(spokenClean, {
+          rate: 1.0,
+          onEnd: () => {
+            if (!isMountedRef.current) return;
+            playVoiceCue('complete', soundFxRef.current);
+            setIsPaused(false);
+            if (autoListenRef.current) {
+              setState('idle');
+              autoListenTimerRef.current = window.setTimeout(() => {
+                if (isMountedRef.current && autoListenRef.current) {
+                  void startListening();
+                }
+              }, 500);
+            } else {
+              setState('idle');
+            }
+          },
+          onError: () => {
+            if (!isMountedRef.current) return;
+            setIsPaused(false);
+            setState('idle');
+          },
+        });
+        speechHandleRef.current = handle;
+      } catch (err: any) {
+        if (!ac.signal.aborted && isMountedRef.current) {
+          setStreamingAssistantText('');
+          setErrorMessage(err?.message || 'Unable to reach Ayatrisya right now. Please try again.');
+          setState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'reconnecting' : 'error');
+        }
+      }
+    },
+    [conversationId, onNewMessage, prefs],
+  );
+
+  const startListening = useCallback(async () => {
     if (speechHandleRef.current) {
       speechHandleRef.current.stop();
       speechHandleRef.current = null;
     }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
-
     setErrorMessage(null);
-    setUserTranscript('');
+    setPartialUserText('');
+    setIsPaused(false);
 
     try {
       if (!streamRef.current) {
         streamRef.current = await requestMicrophoneAccess();
       }
+      if (!micAnalyserRef.current && streamRef.current) {
+        micAnalyserRef.current = createMicAnalyser(streamRef.current);
+      }
 
       const recognizer = createSpeechRecognizer({
         continuous: false,
         onStart: () => {
+          if (!isMountedRef.current) return;
           setState('listening');
+          playVoiceCue('listen', soundFxRef.current);
         },
         onResult: (text, isFinal) => {
-          setUserTranscript(text);
+          if (!isMountedRef.current) return;
+          setPartialUserText(text);
           if (isFinal && text.trim()) {
             void handleUserUtterance(text.trim());
           }
         },
         onError: (err) => {
+          if (!isMountedRef.current) return;
           setErrorMessage(err);
           setState('error');
         },
         onEnd: () => {
-          // If stopped without final transcript and not processing
+          if (!isMountedRef.current) return;
           setState((curr) => (curr === 'listening' ? 'idle' : curr));
         },
       });
@@ -190,506 +365,313 @@ export function SpeechToSpeechModal({
       recognizerRef.current = recognizer;
       recognizer.start();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Microphone access failed.');
+      if (!isMountedRef.current) return;
+      setErrorMessage(err?.message || 'Microphone access was denied or unavailable.');
       setState('error');
     }
-  };
+  }, [handleUserUtterance]);
 
-  const stopListening = () => {
+  const stopListening = useCallback(() => {
     if (recognizerRef.current) {
       recognizerRef.current.stop();
+      recognizerRef.current = null;
     }
-    if (userTranscript.trim() && state === 'listening') {
-      void handleUserUtterance(userTranscript.trim());
+    const pending = partialTextRef.current.trim();
+    if (pending && stateRef.current === 'listening') {
+      void handleUserUtterance(pending);
     } else {
       setState('idle');
     }
-  };
+  }, [handleUserUtterance]);
 
-  const handleUserUtterance = async (userPrompt: string) => {
-    if (!userPrompt.trim()) {
-      setState('idle');
-      return;
+  const handleInterrupt = useCallback(() => {
+    if (speechHandleRef.current) {
+      speechHandleRef.current.stop();
+      speechHandleRef.current = null;
     }
-
-    const isSearchIntent =
-      /\b(search|google|find|lookup|who is|what is|where is|latest|recent|news|current|web|browse|weather|stock)\b/i.test(
-        userPrompt,
-      ) || (prefs.mode as string) === 'research';
-
-    if (isSearchIntent) {
-      setState('searching');
-      // Natural search pause for visual feedback
-      await new Promise((r) => setTimeout(r, 700));
-      if (!isMountedRef.current) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
     }
-
-    setState('thinking');
-    setAssistantReply('');
-
-    // Append user message to history
-    localHistoryRef.current = [
-      ...localHistoryRef.current,
-      { role: 'user', content: userPrompt },
-    ];
-    void onNewMessage('user', userPrompt);
-
-    const ac = new AbortController();
-    abortControllerRef.current = ac;
-
-    try {
-      let personalizedMessages = localHistoryRef.current;
-      if (prefs.personalization.enabled && prefs.personalization.useMemory) {
-        try {
-          const memoryMgr = new IntelligentMemoryContextManager(repository);
-          const ctxPkg = await memoryMgr.buildContextPackage(userPrompt, { currentConversationId: conversationId });
-          personalizedMessages = applyPersonalization(localHistoryRef.current, prefs.personalization, {
-            memories: ctxPkg.rankedMemories,
-            memorySummary: ctxPkg.summaryContext,
-            knowledgePassages: ctxPkg.knowledgePassages,
-            pastConversationExcerpts: ctxPkg.pastConversationExcerpts,
-          });
-        } catch (memErr) {
-          console.warn('[Voice IntelligentMemory] Context build notice:', memErr);
-        }
-      }
-
-      const job = modelClient.submitJob({
-        kind: 'chat',
-        messages: personalizedMessages,
-        options: {
-          model: prefs.model,
-          mode: prefs.mode,
-          signal: ac.signal,
-        },
-      });
-
-      const response = await job.result;
-      if (ac.signal.aborted) return;
-
-      if (prefs.personalization.enabled && prefs.personalization.useMemory && prefs.personalization.autoMemoryCollection !== false) {
-        void (async () => {
-          try {
-            const memoryMgr = new IntelligentMemoryContextManager(repository);
-            await memoryMgr.processTurnAndExtractMemories(userPrompt, response, { conversationId });
-          } catch (memErr) {
-            console.warn('[Voice IntelligentMemory] Extraction notice:', memErr);
-          }
-        })();
-      }
-
-      setAssistantReply(response);
-      localHistoryRef.current = [
-        ...localHistoryRef.current,
-        { role: 'assistant', content: response },
-      ];
-      void onNewMessage('assistant', response);
-
-      // Speak assistant response
-      setState('speaking');
-      const clean = cleanTextForSpeech(response);
-
-      const handle = speakText(clean, {
-        rate: 1.0,
-        onEnd: () => {
-          if (!isMountedRef.current) return;
-          setState('idle');
-          if (autoListenRef.current) {
-            // Turn-taking: Automatically listen for next user response
-            autoListenTimerRef.current = window.setTimeout(() => {
-              if (isMountedRef.current && autoListenRef.current) {
-                void startListening();
-              }
-            }, 600);
-          }
-        },
-        onError: () => {
-          setState('idle');
-        },
-      });
-
-      speechHandleRef.current = handle;
-    } catch (err: any) {
-      if (!ac.signal.aborted) {
-        setErrorMessage(err.message || 'Model response failed during voice conversation.');
-        setState('error');
-      }
-    }
-  };
-
-  // Interruption / Barge-in trigger
-  const handleInterrupt = () => {
-    cleanupAll();
+    setIsPaused(false);
     void startListening();
-  };
+  }, [startListening]);
+
+  const togglePauseResume = useCallback(() => {
+    const handle = speechHandleRef.current;
+    if (!handle) return;
+    if (isPaused) {
+      handle.resume();
+      setIsPaused(false);
+    } else {
+      handle.pause();
+      setIsPaused(true);
+    }
+  }, [isPaused]);
+
+  // Keyboard shortcuts (Escape to close, Space to start/stop/interrupt)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        cleanupMediaAndAudio();
+        onClose();
+      } else if (e.code === 'Space' && e.target === document.body) {
+        e.preventDefault();
+        if (stateRef.current === 'idle') void startListening();
+        else if (stateRef.current === 'listening') stopListening();
+        else if (stateRef.current === 'speaking') handleInterrupt();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cleanupMediaAndAudio, handleInterrupt, onClose, startListening, stopListening]);
+
+  const labelInfo = STATE_LABELS[state];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#06070b]/90 p-3 sm:p-6 backdrop-blur-lg"
       role="dialog"
       aria-modal="true"
       aria-labelledby="sts-modal-title"
       data-testid="modal-sts"
     >
-      <div className="relative flex w-full max-w-lg flex-col items-center rounded-3xl border border-white/10 bg-[#101118] p-6 shadow-2xl">
-        {/* Header with Close and Pipeline Architecture Disclaimer */}
-        <div className="flex w-full items-center justify-between border-b border-white/[.08] pb-3">
-          <div className="flex items-center gap-2">
-            <Radio size={16} className="text-teal-400 animate-pulse" />
-            <h2 id="sts-modal-title" className="text-sm font-semibold text-slate-100">
-              Ayatrisya Voice Conversation
+      <div className="relative flex h-full max-h-[680px] w-full max-w-2xl flex-col justify-between overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-[#11131c] via-[#0c0d14] to-[#08090e] p-4 sm:p-6 shadow-2xl">
+        {/* TOP HEADER */}
+        <header className="flex items-center justify-between border-b border-white/[.08] pb-3">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`inline-flex size-2.5 rounded-full ${
+                !isOnline || state === 'error' || state === 'reconnecting'
+                  ? 'bg-amber-400'
+                  : state === 'listening'
+                    ? 'bg-cyan-400 animate-pulse'
+                    : 'bg-violet-400'
+              }`}
+              aria-hidden="true"
+            />
+            <h2 id="sts-modal-title" className="text-sm font-semibold text-white">
+              Ayatrisya Live Voice
             </h2>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/[.05] px-2 py-0.5 text-[10px] text-slate-300">
+              {isOnline ? <Wifi size={10} className="text-cyan-400" /> : <WifiOff size={10} className="text-amber-400" />}
+              {isOnline ? 'Connected' : 'Offline'}
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              cleanupAll();
-              onClose();
-            }}
-            className="rounded-full p-1.5 text-slate-400 hover:bg-white/[.08] hover:text-white"
-            aria-label="Close voice conversation"
-          >
-            <X size={18} />
-          </button>
-        </div>
 
-        {/* Honest architecture badge */}
-        <div className="mt-2.5 flex items-center gap-1.5 rounded-full border border-teal-500/20 bg-teal-500/5 px-3 py-1 text-[11px] text-teal-300/80">
-          <span>Pipeline: STT &rarr; {prefs.model === 'v1-fast' ? 'Ayatrisya V1 Fast' : 'Ayatrisya V2'} &rarr; TTS</span>
-        </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSoundEffectsEnabled((v) => !v)}
+              aria-label={soundEffectsEnabled ? 'Mute sound cues' : 'Enable sound cues'}
+              title={soundEffectsEnabled ? 'Sound cues on' : 'Sound cues muted'}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/[.08] hover:text-white cursor-pointer"
+            >
+              {soundEffectsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setReducedMotion((v) => !v)}
+              aria-label={reducedMotion ? 'Enable full animations' : 'Enable reduced motion'}
+              title={reducedMotion ? 'Reduced motion active' : 'Full 60fps animation'}
+              className={`rounded-lg px-2 py-1 text-[10px] font-medium cursor-pointer ${
+                reducedMotion
+                  ? 'bg-violet-500/20 text-violet-200 border border-violet-400/30'
+                  : 'text-slate-400 hover:bg-white/[.08] hover:text-white'
+              }`}
+            >
+              {reducedMotion ? 'Reduced' : 'Motion'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                cleanupMediaAndAudio();
+                onClose();
+              }}
+              className="rounded-full p-1.5 text-slate-400 hover:bg-white/[.08] hover:text-white cursor-pointer"
+              aria-label="Close voice conversation"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </header>
 
-        {/* Central Dynamic Visualizer State using LiquidGlassOrb */}
-        <div className="my-6 flex flex-col items-center justify-center">
+        {/* CENTER ORB & STATE DISPLAY */}
+        <div className="my-3 flex flex-col items-center justify-center">
           <div
-            className="relative flex items-center justify-center cursor-pointer transition-transform active:scale-95"
-            onClick={() => {
-              if (state === 'idle') void startListening();
-              else if (state === 'listening') stopListening();
-              else if (state === 'speaking') handleInterrupt();
-            }}
             data-testid={
               state === 'idle'
                 ? 'button-sts-start-speaking'
                 : state === 'speaking'
-                ? 'button-sts-interrupt'
-                : undefined
+                  ? 'button-sts-interrupt'
+                  : undefined
             }
           >
-            {state === 'idle' && (
-              <LiquidGlassOrb
-                baseColor={'#ffffff'}
-                colorA={'#000000'}
-                colorB={'#4d4d4d'}
-                colorC={'#a9a9a9'}
-                seed={145}
-                startTime={18}
-                speed={1.5}
-                distortion={0.8}
-                clusterCount={7.2}
-                clusterIntensity={3}
-                clusterSize={22.5}
-                scale={0.23}
-                spotSize={1.15}
-                rotation={0}
-                softness={0.31}
-                relief={2.94}
-                refraction={0.65}
-                roughness={0}
-                reflection={1.3}
-                caustics={0}
-                dispersion={1}
-                colorDistribution={0}
-                grain={0.3}
-                grainSize={1}
-                paused={false}
-                animateDistortion={true}
-                grainMode={'fine'}
-                flowType={'drift'}
-                state={'idle'}
-                thinkingAnimation={'ripples'}
-                searchingAnimation={'lens'}
-                preserveWhites={true}
-                animateEntrance={true}
-                size={250}
-                audioLevel={audioLevel}
-              />
-            )}
-
-            {state === 'thinking' && (
-              <LiquidGlassOrb
-                baseColor={'#ffffff'}
-                colorA={'#000000'}
-                colorB={'#4d4d4d'}
-                colorC={'#a9a9a9'}
-                seed={145}
-                startTime={18}
-                speed={1.5}
-                distortion={0.8}
-                clusterCount={7.2}
-                clusterIntensity={3}
-                clusterSize={22.5}
-                scale={0.23}
-                spotSize={1.15}
-                rotation={0}
-                softness={0.31}
-                relief={2.94}
-                refraction={0.65}
-                roughness={0}
-                reflection={1.3}
-                caustics={0}
-                dispersion={1}
-                colorDistribution={0}
-                grain={0.3}
-                grainSize={1}
-                paused={false}
-                animateDistortion={true}
-                grainMode={'fine'}
-                flowType={'drift'}
-                state={'thinking'}
-                thinkingAnimation={'ripples'}
-                searchingAnimation={'lens'}
-                preserveWhites={true}
-                animateEntrance={true}
-                size={250}
-                audioLevel={audioLevel}
-              />
-            )}
-
-            {state === 'listening' && (
-              <LiquidGlassOrb
-                baseColor={'#ffffff'}
-                colorA={'#000000'}
-                colorB={'#4d4d4d'}
-                colorC={'#a9a9a9'}
-                seed={145}
-                startTime={18}
-                speed={1.5}
-                distortion={0.8}
-                clusterCount={7.2}
-                clusterIntensity={3}
-                clusterSize={22.5}
-                scale={0.23}
-                spotSize={1.15}
-                rotation={0}
-                softness={0.31}
-                relief={2.94}
-                refraction={0.65}
-                roughness={0}
-                reflection={1.3}
-                caustics={0}
-                dispersion={1}
-                colorDistribution={0}
-                grain={0.3}
-                grainSize={1}
-                paused={false}
-                animateDistortion={true}
-                grainMode={'fine'}
-                flowType={'drift'}
-                state={'listening'}
-                thinkingAnimation={'ripples'}
-                searchingAnimation={'lens'}
-                intensity={1}
-                preserveWhites={true}
-                animateEntrance={true}
-                size={250}
-                audioLevel={audioLevel}
-              />
-            )}
-
-            {state === 'searching' && (
-              <LiquidGlassOrb
-                baseColor={'#ffffff'}
-                colorA={'#000000'}
-                colorB={'#4d4d4d'}
-                colorC={'#a9a9a9'}
-                seed={145}
-                startTime={18}
-                speed={1.5}
-                distortion={0.8}
-                clusterCount={7.2}
-                clusterIntensity={3}
-                clusterSize={22.5}
-                scale={0.23}
-                spotSize={1.15}
-                rotation={0}
-                softness={0.31}
-                relief={2.94}
-                refraction={0.65}
-                roughness={0}
-                reflection={1.3}
-                caustics={0}
-                dispersion={1}
-                colorDistribution={0}
-                grain={0.3}
-                grainSize={1}
-                paused={false}
-                animateDistortion={true}
-                grainMode={'fine'}
-                flowType={'drift'}
-                state={'searching'}
-                thinkingAnimation={'ripples'}
-                searchingAnimation={'lens'}
-                preserveWhites={true}
-                animateEntrance={true}
-                size={250}
-                audioLevel={audioLevel}
-              />
-            )}
-
-            {state === 'speaking' && (
-              <LiquidGlassOrb
-                baseColor={'#ffffff'}
-                colorA={'#000000'}
-                colorB={'#4d4d4d'}
-                colorC={'#a9a9a9'}
-                seed={145}
-                startTime={18}
-                speed={1.5}
-                distortion={0.8}
-                clusterCount={7.2}
-                clusterIntensity={3}
-                clusterSize={22.5}
-                scale={0.23}
-                spotSize={1.15}
-                rotation={0}
-                softness={0.31}
-                relief={2.94}
-                refraction={0.65}
-                roughness={0}
-                reflection={1.3}
-                caustics={0}
-                dispersion={1}
-                colorDistribution={0}
-                grain={0.3}
-                grainSize={1}
-                paused={false}
-                animateDistortion={true}
-                grainMode={'fine'}
-                flowType={'drift'}
-                state={'speaking'}
-                thinkingAnimation={'ripples'}
-                searchingAnimation={'lens'}
-                intensity={1}
-                preserveWhites={true}
-                animateEntrance={true}
-                size={250}
-                audioLevel={audioLevel}
-              />
-            )}
-
-            {state === 'error' && (
-              <div className="flex flex-col items-center justify-center size-[250px] rounded-full border border-amber-500/30 bg-amber-500/10">
-                <AlertCircle size={44} className="text-amber-400" />
-                <p className="mt-3 text-xs text-amber-300 max-w-[200px] text-center">
-                  {errorMessage || 'Voice error occurred'}
-                </p>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void startListening();
-                  }}
-                  className="mt-3 flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/30"
-                >
-                  <RotateCcw size={13} />
-                  <span>Try again</span>
-                </button>
-              </div>
-            )}
+            <VoiceOrbCanvas
+              state={state}
+              size={220}
+              getAmplitude={getOrbAmplitude}
+              reducedMotion={reducedMotion}
+              onClick={() => {
+                if (state === 'idle') void startListening();
+                else if (state === 'listening') stopListening();
+                else if (state === 'speaking') handleInterrupt();
+                else if (state === 'error' || state === 'reconnecting') void startListening();
+              }}
+            />
           </div>
 
-          {/* Dynamic Status Indicator */}
-          <div className="mt-4 flex items-center justify-center">
-            {state === 'idle' && (
+          <div className="mt-2 text-center space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
+              {state === 'thinking' && <Sparkles size={14} className="text-violet-400 animate-spin" />}
+              {(state === 'error' || state === 'reconnecting') && <AlertCircle size={14} className="text-amber-400" />}
+              <span>{labelInfo.title}</span>
+            </div>
+            <p className="text-xs text-slate-400">
+              {errorMessage && (state === 'error' || state === 'reconnecting') ? errorMessage : labelInfo.subtitle}
+            </p>
+          </div>
+
+          {(state === 'error' || state === 'reconnecting') && (
+            <div className="mt-3 flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void startListening()}
-                className="flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-1.5 text-xs font-medium text-teal-300 hover:bg-teal-500/20 transition-all"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 border border-amber-400/30 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/30 cursor-pointer"
               >
-                <Mic size={14} className="text-teal-400" />
-                <span>Tap orb to speak</span>
+                <RotateCcw size={13} /> Retry
               </button>
-            )}
-
-            {state === 'listening' && (
-              <div className="flex items-center gap-2 rounded-full border border-rose-500/30 bg-rose-500/10 px-4 py-1.5 text-xs font-medium text-rose-300 animate-pulse">
-                <span className="size-2 rounded-full bg-rose-400 animate-ping" />
-                <span>Listening to you... (tap orb to finish)</span>
-              </div>
-            )}
-
-            {state === 'thinking' && (
-              <div className="flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-4 py-1.5 text-xs font-medium text-violet-300">
-                <Sparkles size={14} className="animate-spin text-violet-400" />
-                <span>Ayatrisya is thinking...</span>
-              </div>
-            )}
-
-            {state === 'searching' && (
-              <div className="flex items-center gap-2 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-4 py-1.5 text-xs font-medium text-cyan-300">
-                <Search size={14} className="animate-pulse text-cyan-400" />
-                <span>Ayatrisya is searching...</span>
-              </div>
-            )}
-
-            {state === 'speaking' && (
               <button
                 type="button"
-                onClick={handleInterrupt}
-                className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-all"
-                title="Tap to interrupt and speak"
+                onClick={() => {
+                  cleanupMediaAndAudio();
+                  setErrorMessage(null);
+                  setState('idle');
+                }}
+                className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/[.06] cursor-pointer"
               >
-                <Volume2 size={14} className="animate-pulse text-emerald-400" />
-                <span>Speaking... (tap orb to interrupt)</span>
+                Cancel
               </button>
-            )}
-          </div>
-        </div>
-
-        {/* Live Conversation Subtitles */}
-        <div className="w-full rounded-2xl border border-white/[.07] bg-[#0c0d12] p-4 text-xs leading-relaxed max-h-40 overflow-y-auto space-y-2">
-          {userTranscript && (
-            <p className="text-slate-200">
-              <span className="font-semibold text-teal-400">You: </span>
-              {userTranscript}
-            </p>
-          )}
-          {assistantReply && (
-            <p className="text-slate-300">
-              <span className="font-semibold text-violet-400">Ayatrisya: </span>
-              {cleanTextForSpeech(assistantReply)}
-            </p>
-          )}
-          {!userTranscript && !assistantReply && (
-            <p className="text-center italic text-slate-500">
-              Spoken conversation transcripts will appear here in real time.
-            </p>
+            </div>
           )}
         </div>
 
-        {/* Turn-taking toggle & Controls */}
-        <div className="mt-4 flex w-full items-center justify-between text-xs text-slate-400">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoListenAfterSpeech}
-              onChange={(e) => setAutoListenAfterSpeech(e.target.checked)}
-              className="rounded border-white/20 bg-white/10 text-teal-400 focus:ring-teal-400"
-            />
-            <span>Continuous turn-taking (auto-listen after reply)</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => {
-              cleanupAll();
-              onClose();
-            }}
-            className="flex items-center gap-1 text-slate-400 hover:text-slate-200"
+        {/* LOWER TRANSCRIPT & CONTROLS */}
+        <div className="space-y-3">
+          <div
+            className="h-36 w-full overflow-y-auto rounded-2xl border border-white/[.08] bg-black/40 p-3.5 text-xs leading-relaxed space-y-2.5"
+            aria-live="polite"
+            data-testid="sts-live-transcript"
           >
-            <MessageSquare size={13} />
-            <span>Switch to Text</span>
-          </button>
+            {transcriptTurns.length === 0 && !partialUserText && !streamingAssistantText && (
+              <p className="py-8 text-center italic text-slate-500">
+                Spoken conversation transcripts appear here in real time.
+              </p>
+            )}
+            {transcriptTurns.map((turn) => (
+              <div
+                key={turn.id}
+                className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-xl px-3 py-2 ${
+                    turn.role === 'user'
+                      ? 'bg-cyan-500/15 border border-cyan-400/25 text-cyan-100'
+                      : 'bg-white/[.04] border border-white/[.08] text-slate-200'
+                  }`}
+                >
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider opacity-70 mb-0.5">
+                    {turn.role === 'user' ? 'You' : 'Ayatrisya'}
+                  </span>
+                  {turn.text}
+                </div>
+              </div>
+            ))}
+            {partialUserText && (
+              <div className="flex justify-end">
+                <div className="max-w-[85%] rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-3 py-2 text-cyan-200 italic">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider opacity-70 mb-0.5 not-italic">
+                    You (listening)
+                  </span>
+                  {partialUserText}
+                </div>
+              </div>
+            )}
+            {streamingAssistantText && (
+              <div className="flex justify-start">
+                <div className="max-w-[85%] rounded-xl border border-violet-400/25 bg-violet-500/10 px-3 py-2 text-slate-200">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-violet-300 mb-0.5">
+                    Ayatrisya
+                  </span>
+                  {cleanTextForSpeech(streamingAssistantText)}
+                </div>
+              </div>
+            )}
+            <div ref={transcriptEndRef} />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <div className="flex items-center gap-2">
+              {state === 'listening' ? (
+                <button
+                  type="button"
+                  onClick={stopListening}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-400/30 px-3.5 py-2 font-medium text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                >
+                  <Square size={13} /> Stop Listening
+                </button>
+              ) : state === 'speaking' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={togglePauseResume}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[.05] px-3 py-2 text-slate-200 hover:bg-white/[.1] cursor-pointer"
+                  >
+                    {isPaused ? <Play size={13} /> : <Pause size={13} />}
+                    {isPaused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleInterrupt}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/20 border border-cyan-400/30 px-3.5 py-2 font-medium text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
+                  >
+                    <Mic size={13} /> Interrupt
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void startListening()}
+                  disabled={state === 'thinking' || state === 'transcribing'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
+                >
+                  <Mic size={14} /> Speak
+                </button>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoListenAfterSpeech}
+                onChange={(e) => setAutoListenAfterSpeech(e.target.checked)}
+                className="rounded border-white/20 bg-white/10 text-cyan-400 focus:ring-cyan-400"
+              />
+              <span>Continuous turns</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => {
+                cleanupMediaAndAudio();
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-slate-300 hover:bg-white/[.06] hover:text-white cursor-pointer"
+            >
+              <MessageSquare size={13} />
+              <span>Switch to Text</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
