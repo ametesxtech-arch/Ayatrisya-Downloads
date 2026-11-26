@@ -5,6 +5,7 @@ export type VoiceOrbState =
   | 'listening'
   | 'transcribing'
   | 'thinking'
+  | 'generating_speech'
   | 'speaking'
   | 'reconnecting'
   | 'error';
@@ -108,7 +109,7 @@ export function VoiceOrbCanvas({
         ctx.rotate((r % 2 === 0 ? 1 : -1) * t * (0.35 + r * 0.15));
         ctx.strokeStyle = `rgba(${r % 2 === 0 ? primaryRgb : secondaryRgb}, ${0.22 - r * 0.04 + smoothAmp * 0.2})`;
         ctx.lineWidth = r === 0 ? 1.6 : 1;
-        if (currentState === 'thinking' || currentState === 'reconnecting') {
+        if (currentState === 'thinking' || currentState === 'generating_speech' || currentState === 'reconnecting') {
           ctx.setLineDash([12, 8]);
         } else if (currentState === 'transcribing') {
           ctx.setLineDash([6, 6]);

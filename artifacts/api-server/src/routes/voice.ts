@@ -250,6 +250,44 @@ router.post("/voice/synthesize", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/voice/tts/chunk - ultra-light binary single-chunk TTS for low-latency producer-consumer streaming
+router.post("/voice/tts/chunk", async (req: Request, res: Response) => {
+  const uid = await verifiedFirebaseUid(req, res, authMessages);
+  if (!uid) return;
+
+  const parsed = SynthesizeVoiceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid TTS chunk parameters" });
+    return;
+  }
+
+  const seq = Number(req.body?.seq ?? 0);
+  const turnId = Number(req.body?.turnId ?? 0);
+
+  try {
+    const result = await synthesizeWithGateway({
+      ...parsed.data,
+      uid,
+    });
+
+    res.set({
+      "Content-Type": result.mimeType,
+      "Content-Length": result.buffer.length.toString(),
+      "X-Speech-Engine": result.engine,
+      "X-TTFA-Ms": String(result.ttfaMs),
+      "X-Seq": String(seq),
+      "X-Turn-Id": String(turnId),
+      "Cache-Control": "no-store",
+    });
+    res.status(200).send(result.buffer);
+  } catch (err: any) {
+    res.status(503).json({
+      error: "TTS chunk synthesis failed",
+      message: err?.message,
+    });
+  }
+});
+
 // POST /api/voice/tts/stream - sentence-chunked NDJSON audio stream (authenticated)
 router.post("/voice/tts/stream", async (req: Request, res: Response) => {
   const uid = await verifiedFirebaseUid(req, res, authMessages);

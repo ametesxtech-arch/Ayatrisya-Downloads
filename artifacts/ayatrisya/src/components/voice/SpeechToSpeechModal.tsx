@@ -27,8 +27,9 @@ import {
 } from './voice-utils';
 import {
   getSelectedVoiceProfileId,
+  LiveVoiceTransport,
   setSelectedVoiceProfileId,
-  synthesizeServerTts,
+  type LiveVoiceTurnMetrics,
 } from './voice-client';
 import { VoiceStudioModal } from './VoiceStudioModal';
 import { createMicAnalyser, playVoiceCue, type AudioAnalyserHandle } from './voice-audio-fx';
@@ -60,6 +61,7 @@ const STATE_LABELS: Record<StsState, { title: string; subtitle: string }> = {
   listening: { title: 'Listening', subtitle: 'Speak naturally — tap orb when finished' },
   transcribing: { title: 'Transcribing', subtitle: 'Finalizing your spoken words' },
   thinking: { title: 'Thinking', subtitle: 'Understanding your message' },
+  generating_speech: { title: 'Preparing Voice', subtitle: 'Synthesizing first audio chunk' },
   speaking: { title: 'Speaking', subtitle: 'Tap orb anytime to interrupt' },
   reconnecting: { title: 'Reconnecting', subtitle: 'Restoring voice connection...' },
   error: { title: 'Connection Issue', subtitle: 'Voice pipeline paused' },
@@ -102,6 +104,9 @@ export function SpeechToSpeechModal({
   const recognizerRef = useRef<SpeechRecognitionController | null>(null);
   const speechHandleRef = useRef<SpeechPlayHandle | null>(null);
   const audioPlayerRef = useRef<AudioChunkPlayer | null>(null);
+  const transportRef = useRef<LiveVoiceTransport | null>(null);
+  const activeTurnIdRef = useRef<number>(0);
+  const turnMetricsRef = useRef<LiveVoiceTurnMetrics | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micAnalyserRef = useRef<AudioAnalyserHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -121,6 +126,8 @@ export function SpeechToSpeechModal({
   partialTextRef.current = partialUserText;
 
   const cleanupMediaAndAudio = useCallback(() => {
+    activeTurnIdRef.current += 1;
+    transportRef.current?.cancelTurn(activeTurnIdRef.current - 1);
     if (autoListenTimerRef.current !== null) {
       clearTimeout(autoListenTimerRef.current);
       autoListenTimerRef.current = null;
@@ -154,6 +161,10 @@ export function SpeechToSpeechModal({
   useEffect(() => {
     isMountedRef.current = true;
     playVoiceCue('start', soundFxRef.current);
+    if (!transportRef.current) {
+      transportRef.current = new LiveVoiceTransport();
+      transportRef.current.connect();
+    }
 
     const onOnline = () => {
       setIsOnline(true);
@@ -171,6 +182,8 @@ export function SpeechToSpeechModal({
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       cleanupMediaAndAudio();
+      transportRef.current?.close();
+      audioPlayerRef.current?.dispose();
     };
   }, [cleanupMediaAndAudio]);
 
@@ -251,29 +264,60 @@ export function SpeechToSpeechModal({
       setState('thinking');
       setStreamingAssistantText('');
 
+      const turnId = ++activeTurnIdRef.current;
+      const turnT0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const metrics: LiveVoiceTurnMetrics = {
+        turnId,
+        micCaptureMs: 0,
+        eouDetectedMs: 0,
+        firstSttPartialMs: null,
+        finalSttMs: 0,
+        firstAiTokenMs: null,
+        firstSentenceMs: null,
+        firstTtsChunkMs: null,
+        firstAudiblePlaybackMs: null,
+        totalCompletionMs: null,
+      };
+      turnMetricsRef.current = metrics;
+
       const ac = new AbortController();
       abortControllerRef.current = ac;
 
       if (!audioPlayerRef.current) {
         audioPlayerRef.current = new AudioChunkPlayer();
       }
+      if (!transportRef.current) {
+        transportRef.current = new LiveVoiceTransport();
+        transportRef.current.connect();
+      }
       const player = audioPlayerRef.current;
+      const transport = transportRef.current;
       player.stop();
 
       let serverTtsSucceeded = false;
       let serverTtsFailed = false;
       let sentenceBuf = '';
+      let nextSeq = 0;
+      let pendingCount = 0;
+      const MAX_PENDING_SENTENCES = 6;
       let ttsChain = Promise.resolve();
       let streamFinished = false;
 
       player.setCallbacks({
         onStart: () => {
-          if (!isMountedRef.current || ac.signal.aborted) return;
+          if (!isMountedRef.current || ac.signal.aborted || activeTurnIdRef.current !== turnId) return;
+          if (metrics.firstAudiblePlaybackMs === null) {
+            metrics.firstAudiblePlaybackMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnT0) * 100) / 100;
+          }
           setState('speaking');
           setIsPaused(false);
         },
         onIdle: () => {
-          if (streamFinished && serverTtsSucceeded && !ac.signal.aborted) {
+          if (streamFinished && serverTtsSucceeded && !ac.signal.aborted && activeTurnIdRef.current === turnId) {
+            metrics.totalCompletionMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnT0) * 100) / 100;
+            if (typeof window !== 'undefined') {
+              (window as any).__AYATRISYA_VOICE_METRICS__ = metrics;
+            }
             finishSpeakingTurn();
           }
         },
@@ -281,21 +325,40 @@ export function SpeechToSpeechModal({
 
       const enqueueSentenceTts = (rawSentence: string) => {
         const cleaned = cleanTextForSpeech(rawSentence);
-        if (!cleaned || serverTtsFailed || ac.signal.aborted) return;
+        if (!cleaned || serverTtsFailed || ac.signal.aborted || activeTurnIdRef.current !== turnId) return;
+        if (pendingCount >= MAX_PENDING_SENTENCES) return;
+
+        const seq = nextSeq++;
+        pendingCount += 1;
+        if (seq === 0 && metrics.firstSentenceMs === null) {
+          metrics.firstSentenceMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnT0) * 100) / 100;
+          setState((prev) => (prev === 'thinking' ? 'generating_speech' : prev));
+        }
+
         ttsChain = ttsChain.then(async () => {
-          if (ac.signal.aborted || !isMountedRef.current || serverTtsFailed) return;
+          if (ac.signal.aborted || !isMountedRef.current || serverTtsFailed || activeTurnIdRef.current !== turnId) {
+            pendingCount = Math.max(0, pendingCount - 1);
+            return;
+          }
           try {
-            const { blob } = await synthesizeServerTts({
+            const blob = await transport.synthesizeChunk({
+              turnId,
+              seq,
               text: cleaned,
               voice: selectedVoice,
               signal: ac.signal,
             });
-            if (ac.signal.aborted || !isMountedRef.current) return;
+            if (ac.signal.aborted || !isMountedRef.current || activeTurnIdRef.current !== turnId) return;
+            if (metrics.firstTtsChunkMs === null) {
+              metrics.firstTtsChunkMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnT0) * 100) / 100;
+            }
             serverTtsSucceeded = true;
             setState('speaking');
             player.enqueueBlob(blob);
           } catch {
             serverTtsFailed = true;
+          } finally {
+            pendingCount = Math.max(0, pendingCount - 1);
           }
         });
       };
@@ -327,7 +390,10 @@ export function SpeechToSpeechModal({
             mode: prefs.mode,
             signal: ac.signal,
             onToken: (tok) => {
-              if (!isMountedRef.current || ac.signal.aborted) return;
+              if (!isMountedRef.current || ac.signal.aborted || activeTurnIdRef.current !== turnId) return;
+              if (metrics.firstAiTokenMs === null) {
+                metrics.firstAiTokenMs = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - turnT0) * 100) / 100;
+              }
               setStreamingAssistantText((prev) => prev + tok);
               sentenceBuf += tok;
               const match = sentenceBuf.match(/^([\s\S]*?[.!?।])\s+([\s\S]*)$/);
@@ -335,6 +401,13 @@ export function SpeechToSpeechModal({
                 const readySentence = match[1];
                 sentenceBuf = match[2];
                 enqueueSentenceTts(readySentence);
+              } else if (sentenceBuf.length >= 160) {
+                // Intelligent clause boundary split for long run-on sentences without splitting words
+                const clause = sentenceBuf.match(/^([\s\S]{60,}?[,;:])\s+([\s\S]+)$/);
+                if (clause) {
+                  sentenceBuf = clause[2];
+                  enqueueSentenceTts(clause[1]);
+                }
               }
             },
           },
@@ -358,7 +431,7 @@ export function SpeechToSpeechModal({
             try {
               const memoryMgr = new IntelligentMemoryContextManager(repository);
               await memoryMgr.processTurnAndExtractMemories(cleanPrompt, response, { conversationId });
-            } catch {}
+            } catch { }
           })();
         }
 
@@ -534,13 +607,12 @@ export function SpeechToSpeechModal({
         <header className="flex items-center justify-between border-b border-white/[.08] pb-3">
           <div className="flex items-center gap-2.5">
             <span
-              className={`inline-flex size-2.5 rounded-full ${
-                !isOnline || state === 'error' || state === 'reconnecting'
-                  ? 'bg-amber-400'
-                  : state === 'listening'
-                    ? 'bg-cyan-400 animate-pulse'
-                    : 'bg-violet-400'
-              }`}
+              className={`inline-flex size-2.5 rounded-full ${!isOnline || state === 'error' || state === 'reconnecting'
+                ? 'bg-amber-400'
+                : state === 'listening'
+                  ? 'bg-cyan-400 animate-pulse'
+                  : 'bg-violet-400'
+                }`}
               aria-hidden="true"
             />
             <h2 id="sts-modal-title" className="text-sm font-semibold text-white">
@@ -567,11 +639,10 @@ export function SpeechToSpeechModal({
               onClick={() => setReducedMotion((v) => !v)}
               aria-label={reducedMotion ? 'Enable full animations' : 'Enable reduced motion'}
               title={reducedMotion ? 'Reduced motion active' : 'Full 60fps animation'}
-              className={`rounded-lg px-2 py-1 text-[10px] font-medium cursor-pointer ${
-                reducedMotion
-                  ? 'bg-violet-500/20 text-violet-200 border border-violet-400/30'
-                  : 'text-slate-400 hover:bg-white/[.08] hover:text-white'
-              }`}
+              className={`rounded-lg px-2 py-1 text-[10px] font-medium cursor-pointer ${reducedMotion
+                ? 'bg-violet-500/20 text-violet-200 border border-violet-400/30'
+                : 'text-slate-400 hover:bg-white/[.08] hover:text-white'
+                }`}
             >
               {reducedMotion ? 'Reduced' : 'Motion'}
             </button>
@@ -667,11 +738,10 @@ export function SpeechToSpeechModal({
                 className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-xl px-3 py-2 ${
-                    turn.role === 'user'
-                      ? 'bg-cyan-500/15 border border-cyan-400/25 text-cyan-100'
-                      : 'bg-white/[.04] border border-white/[.08] text-slate-200'
-                  }`}
+                  className={`max-w-[85%] rounded-xl px-3 py-2 ${turn.role === 'user'
+                    ? 'bg-cyan-500/15 border border-cyan-400/25 text-cyan-100'
+                    : 'bg-white/[.04] border border-white/[.08] text-slate-200'
+                    }`}
                 >
                   <span className="block text-[10px] font-semibold uppercase tracking-wider opacity-70 mb-0.5">
                     {turn.role === 'user' ? 'You' : 'Ayatrisya'}
@@ -735,7 +805,7 @@ export function SpeechToSpeechModal({
                 <button
                   type="button"
                   onClick={() => void startListening()}
-                  disabled={state === 'thinking' || state === 'transcribing'}
+                  disabled={state === 'thinking' || state === 'generating_speech' || state === 'transcribing'}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
                 >
                   <Mic size={14} /> Speak
@@ -752,11 +822,10 @@ export function SpeechToSpeechModal({
                   });
                 }}
                 aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs transition-colors cursor-pointer ${
-                  isMuted
-                    ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
-                    : 'border-white/10 bg-white/[.03] text-slate-300 hover:bg-white/[.08]'
-                }`}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs transition-colors cursor-pointer ${isMuted
+                  ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                  : 'border-white/10 bg-white/[.03] text-slate-300 hover:bg-white/[.08]'
+                  }`}
                 data-testid="button-sts-mute"
               >
                 {isMuted ? <MicOff size={13} /> : <Mic size={13} />}

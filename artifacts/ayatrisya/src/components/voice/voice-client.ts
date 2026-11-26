@@ -246,6 +246,216 @@ export async function streamServerTts(
   }
 }
 
+export interface LiveVoiceTurnMetrics {
+  turnId: number;
+  micCaptureMs: number;
+  eouDetectedMs: number;
+  firstSttPartialMs: number | null;
+  finalSttMs: number | null;
+  firstAiTokenMs: number | null;
+  firstSentenceMs: number | null;
+  firstTtsChunkMs: number | null;
+  firstAudiblePlaybackMs: number | null;
+  totalCompletionMs: number | null;
+}
+
+/**
+ * Binary WebSocket client for ultra-low-latency TTS chunk delivery (/api/voice/ws),
+ * with automatic binary HTTP fallback (POST /api/voice/tts/chunk) when WebSockets are unavailable.
+ */
+export class LiveVoiceTransport {
+  private ws: WebSocket | null = null;
+  private isConnecting = false;
+  private pendingResolvers = new Map<
+    string,
+    { resolve: (blob: Blob) => void; reject: (err: Error) => void }
+  >();
+  private lastMimeMap = new Map<string, string>();
+  private cancelledTurns = new Set<number>();
+
+  private getWsUrl(): string | null {
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return null;
+    try {
+      const httpUrl = buildApiUrl('/api/voice/ws');
+      return httpUrl.replace(/^http(s?):/, 'ws$1:');
+    } catch {
+      return null;
+    }
+  }
+
+  connect(): void {
+    const wsUrl = this.getWsUrl();
+    if (!wsUrl || this.ws?.readyState === WebSocket.OPEN || this.isConnecting) return;
+
+    try {
+      this.isConnecting = true;
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        this.isConnecting = false;
+      };
+
+      ws.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'tts_chunk_meta') {
+              this.lastMimeMap.set(`${msg.turnId}:${msg.seq}`, msg.mimeType || 'audio/wav');
+            } else if (msg.type === 'tts_error') {
+              const key = `${msg.turnId}:${msg.seq}`;
+              const p = this.pendingResolvers.get(key);
+              if (p) {
+                this.pendingResolvers.delete(key);
+                p.reject(new Error(msg.message || 'TTS chunk error'));
+              }
+            }
+          } catch {}
+          return;
+        }
+
+        if (event.data instanceof ArrayBuffer && event.data.byteLength > 9) {
+          const view = new DataView(event.data);
+          const turnId = view.getUint32(0, false);
+          const seq = view.getUint32(4, false);
+          const flags = view.getUint8(8);
+          const key = `${turnId}:${seq}`;
+          const mimeType =
+            this.lastMimeMap.get(key) || (flags & 1 ? 'audio/mpeg' : 'audio/wav');
+          this.lastMimeMap.delete(key);
+
+          const p = this.pendingResolvers.get(key);
+          if (p) {
+            this.pendingResolvers.delete(key);
+            if (this.cancelledTurns.has(turnId)) {
+              p.reject(new Error('Turn cancelled'));
+              return;
+            }
+            const audioBytes = event.data.slice(9);
+            p.resolve(new Blob([audioBytes], { type: mimeType }));
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        this.isConnecting = false;
+        this.ws = null;
+        for (const [key, p] of this.pendingResolvers.entries()) {
+          this.pendingResolvers.delete(key);
+          p.reject(new Error('WebSocket closed'));
+        }
+      };
+
+      ws.onerror = () => {
+        this.isConnecting = false;
+      };
+
+      this.ws = ws;
+    } catch {
+      this.isConnecting = false;
+    }
+  }
+
+  cancelTurn(turnId: number): void {
+    this.cancelledTurns.add(turnId);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'cancel', turnId }));
+      } catch {}
+    }
+    for (const [key, p] of this.pendingResolvers.entries()) {
+      if (key.startsWith(`${turnId}:`)) {
+        this.pendingResolvers.delete(key);
+        p.reject(new Error('Turn cancelled'));
+      }
+    }
+  }
+
+  async synthesizeChunk(opts: {
+    turnId: number;
+    seq: number;
+    text: string;
+    voice?: string;
+    speed?: number;
+    signal?: AbortSignal;
+  }): Promise<Blob> {
+    if (this.cancelledTurns.has(opts.turnId) || opts.signal?.aborted) {
+      throw new Error('Turn cancelled');
+    }
+
+    // Prefer open binary WebSocket transport
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      const key = `${opts.turnId}:${opts.seq}`;
+      try {
+        return await new Promise<Blob>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            this.pendingResolvers.delete(key);
+            reject(new Error('WebSocket TTS chunk timeout'));
+          }, 10_000);
+
+          this.pendingResolvers.set(key, {
+            resolve: (b) => {
+              clearTimeout(timer);
+              resolve(b);
+            },
+            reject: (e) => {
+              clearTimeout(timer);
+              reject(e);
+            },
+          });
+
+          this.ws!.send(
+            JSON.stringify({
+              type: 'tts_chunk',
+              turnId: opts.turnId,
+              seq: opts.seq,
+              text: opts.text,
+              voice: opts.voice || getSelectedVoiceProfileId(),
+              speed: opts.speed ?? 1.0,
+            }),
+          );
+        });
+      } catch {
+        if (this.cancelledTurns.has(opts.turnId) || opts.signal?.aborted) {
+          throw new Error('Turn cancelled');
+        }
+        // Fall through to binary HTTP chunk endpoint
+      }
+    }
+
+    const token = await getAuthToken();
+    const res = await fetch(buildApiUrl('/api/voice/tts/chunk'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        text: opts.text,
+        voice: opts.voice || getSelectedVoiceProfileId(),
+        speed: opts.speed ?? 1.0,
+        seq: opts.seq,
+        turnId: opts.turnId,
+      }),
+      signal: opts.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`TTS chunk failed (${res.status})`);
+    }
+    return await res.blob();
+  }
+
+  close(): void {
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'Client closed');
+      } catch {}
+      this.ws = null;
+    }
+    this.pendingResolvers.clear();
+  }
+}
+
 export async function transcribeAudioBlob(
   blob: Blob,
   language?: string,

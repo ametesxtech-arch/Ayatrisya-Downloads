@@ -207,4 +207,75 @@ describe("Voice Intelligence & Speech Synthesis API", () => {
     const m = (await metricsRes.json()) as any;
     expect(m.totalRequests).toBeGreaterThan(0);
   });
+
+  it("streams ultra-light binary WAV chunks via POST /api/voice/tts/chunk", async () => {
+    const res = await fetch(`${baseUrl}/api/voice/tts/chunk`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: userAuth,
+      },
+      body: JSON.stringify({
+        text: "First sentence synthesized immediately.",
+        voice: "ayatrisya-neural",
+        seq: 0,
+        turnId: 1,
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("X-Seq")).toBe("0");
+    expect(res.headers.get("X-Turn-Id")).toBe("1");
+    const buf = Buffer.from(await res.arrayBuffer());
+    expect(buf.toString("ascii", 0, 4)).toBe("RIFF");
+  });
+
+  it("delivers compact binary audio frames and honours cancellation over WebSocket /api/voice/ws", async () => {
+    const { WebSocket } = await import("ws");
+    const { LiveVoiceSessionManager } = await import("../lib/voice-engine/live-session-manager");
+    const manager = new LiveVoiceSessionManager();
+    manager.attachToServer(server);
+
+    const wsUrl = baseUrl.replace("http://", "ws://") + "/api/voice/ws?uid=guest:alice";
+    const receivedFrames: Buffer[] = [];
+    let cancelledConfirmed = false;
+
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error("WebSocket test timed out"));
+      }, 8000);
+
+      ws.on("message", (data, isBinary) => {
+        if (!isBinary) {
+          const msg = JSON.parse(data.toString());
+          if (msg.type === "session_ready") {
+            ws.send(JSON.stringify({ type: "tts_chunk", turnId: 1, seq: 0, text: "Hello binary WebSocket." }));
+          } else if (msg.type === "cancelled") {
+            cancelledConfirmed = true;
+            clearTimeout(timer);
+            ws.close();
+            resolve();
+          }
+        } else {
+          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+          receivedFrames.push(buf);
+          // Immediately test turn cancellation
+          ws.send(JSON.stringify({ type: "cancel", turnId: 2 }));
+        }
+      });
+      ws.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+
+    expect(receivedFrames.length).toBe(1);
+    expect(receivedFrames[0].readUInt32BE(0)).toBe(1); // turnId = 1
+    expect(receivedFrames[0].readUInt32BE(4)).toBe(0); // seq = 0
+    expect(receivedFrames[0].subarray(9, 13).toString("ascii")).toBe("RIFF");
+    expect(cancelledConfirmed).toBe(true);
+    manager.close();
+  });
 });

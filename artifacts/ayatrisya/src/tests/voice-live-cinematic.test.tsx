@@ -22,7 +22,16 @@ vi.mock('@/hooks/use-prefs', () => ({
 
 describe('Ayatrisya Live Voice — Cinematic Orb, Audio Controller & Modal', () => {
   it('renders VoiceOrbCanvas across all lifecycle states and reducedMotion mode', () => {
-    const states: VoiceOrbState[] = ['idle', 'listening', 'transcribing', 'thinking', 'speaking', 'reconnecting', 'error'];
+    const states: VoiceOrbState[] = [
+      'idle',
+      'listening',
+      'transcribing',
+      'thinking',
+      'generating_speech',
+      'speaking',
+      'reconnecting',
+      'error',
+    ];
     for (const s of states) {
       const html = renderToStaticMarkup(
         <VoiceOrbCanvas state={s} size={220} getAmplitude={() => 0.4} reducedMotion={s === 'idle'} />,
