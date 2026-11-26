@@ -635,14 +635,8 @@ export function ImageStudioConversation({
                             </span>
                           )}
 
-                          {msg.generated.fallbackUsed && (
-                            <span className="rounded bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 text-[9px] text-rose-300">
-                              Fallback (Stage {msg.generated.stage || 2})
-                            </span>
-                          )}
-
                           <span className="font-mono text-[10px] text-slate-400">
-                            {msg.generated.model || 'Default Model'}
+                            Ayatrisya Vision
                           </span>
                         </div>
 
@@ -661,29 +655,6 @@ export function ImageStudioConversation({
                           <p className="mt-1.5 text-slate-300 leading-relaxed font-sans bg-black/25 p-2 rounded border border-white/[.05] select-text">
                             {msg.effectivePrompt}
                           </p>
-                        </details>
-                      )}
-
-                      {/* Expandable Provider Fallback Audit Trail */}
-                      {msg.generated.stageAudit && msg.generated.stageAudit.length > 0 && (
-                        <details className="text-[10px] text-slate-500 pt-1 border-t border-white/[.04]">
-                          <summary className="cursor-pointer text-slate-400 hover:text-slate-300 font-medium">
-                            Provider fallback execution trace ({msg.generated.stageAudit.length} stages checked)
-                          </summary>
-                          <div className="mt-1.5 space-y-1 pl-2 border-l border-white/10">
-                            {msg.generated.stageAudit.map((audit: any, idx: number) => (
-                              <div key={idx} className="flex items-start justify-between gap-2">
-                                <span>
-                                  Stage {audit.stage} ({audit.provider}):{' '}
-                                  <span className={audit.status === 'success' ? 'text-teal-300' : 'text-slate-400'}>
-                                    {audit.status}
-                                  </span>
-                                  {audit.reason ? ` — ${audit.reason}` : ''}
-                                </span>
-                                <span className="font-mono text-slate-600">{audit.durationMs}ms</span>
-                              </div>
-                            ))}
-                          </div>
                         </details>
                       )}
                     </div>

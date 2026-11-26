@@ -43,6 +43,12 @@ export class CloudflareImageProvider {
         const bodyPayload: Record<string, any> = { prompt };
         if (data.width) bodyPayload.width = data.width;
         if (data.height) bodyPayload.height = data.height;
+        if (model.includes("flux-1-schnell")) {
+          bodyPayload.num_steps = 8; // 8 steps gives sharper detail than default 4 while staying fast
+        } else if (model.includes("stable-diffusion")) {
+          bodyPayload.num_steps = 20;
+          bodyPayload.guidance = 7.5;
+        }
 
         const response = await fetch(endpoint, {
           method: "POST",

@@ -271,12 +271,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       const file = new File([asset.blob], asset.fileName, { type: asset.blob.type });
       const saved = await repository.addFile(file, null, cid);
       const displayLabel = userFacingLabel || imgPrompt;
-      const outText = `Generated image for **"${displayLabel}"**:\n\n` +
-        `<details className="chat-revised-prompt">\n` +
-        `<summary>✨ <b>Revised Prompt (Ayatrisya Vision)</b></summary>\n\n` +
-        `> *${enhanced.enhancedPrompt}*\n\n` +
-        `</details>\n\n` +
-        `*Format: ${asset.blob.type === 'image/jpeg' ? 'JPEG' : 'PNG'} · Size: ${formatBytes(asset.blob.size)}*`;
+      const outText = `Here is the generated image for **"${displayLabel}"**:`;
       if (!ac.signal.aborted) {
         await repository.addMessage(cid, outText, 'assistant', [saved.id]);
         activityMachine.dispatchActivity({ state: 'completed', detail: 'Image generated', timestamp: Date.now() });

@@ -137,92 +137,73 @@ export function enhanceImagePrompt(
     }
   }
 
-  // If prompt is already very long (> 50 words) and detailed, don't over-stuff
+  // If prompt is already detailed (> 20 words), preserve the user's exact creative direction
   const wordCount = raw.split(/\s+/).length;
-  if (wordCount > 50) {
+  if (wordCount > 20) {
     return {
       originalPrompt: raw,
-      enhancedPrompt: `${raw}, ${styleConfig.lighting}, ${styleConfig.optics}, ${styleConfig.renderNotes}`,
+      enhancedPrompt: raw,
       negativePrompt: getNegativePromptForStyle(requestedStyle),
       detectedSubject: detectedSubjectType,
       detectedStyle: requestedStyle,
-      enhancementSummary: 'Refined prompt with cinematic lighting, optical depth, and material textures.',
+      enhancementSummary: 'Preserved detailed user prompt with clean composition.',
     };
   }
 
-  // Construct Ayatrisya Vision narrative composition
-  let enhancedSubjectDescription = '';
-  let contextualSetting = '';
-  let atmosphericMood = '';
+  // Respect non-photographic styles explicitly requested by the user
+  const isNonPhoto = /\b(logo|icon|illustration|drawing|sketch|cartoon|anime|manga|3d|pixel art|watercolor|oil painting|vector|diagram|infographic|ui|mockup)\b/i.test(raw);
+  if (isNonPhoto || requestedStyle !== 'photorealistic') {
+    const styleNote =
+      requestedStyle === 'anime' || requestedStyle === 'manga'
+        ? 'clean anime illustration, expressive lighting, crisp linework, balanced color palette'
+        : requestedStyle === '3d-animated'
+          ? 'polished 3D render, soft global illumination, clean material shading'
+          : requestedStyle === 'digital-painting' || requestedStyle === 'concept-art'
+            ? 'rich digital illustration, expressive brushwork, harmonious lighting and depth'
+            : 'clean, cohesive visual composition with sharp detail and balanced lighting';
+    return {
+      originalPrompt: raw,
+      enhancedPrompt: `${raw}, ${styleNote}`,
+      negativePrompt: getNegativePromptForStyle(requestedStyle),
+      detectedSubject: detectedSubjectType,
+      detectedStyle: requestedStyle,
+      enhancementSummary: `Directed ${requestedStyle} composition cleanly.`,
+    };
+  }
 
+  // Concise, natural-language scene direction (avoids keyword-stuffing artifacts)
+  let sceneDirection = '';
   switch (detectedSubjectType) {
     case 'portrait':
-      enhancedSubjectDescription = `A captivating, masterfully composed portrait of ${raw}, featuring authentic lifelike skin texture with visible pores and delicate peach fuzz, luminous catchlights in the expressive eyes, and natural hair strands catching directional light with fine individual definition`;
-      contextualSetting = 'situated in an elegantly balanced architectural or natural setting providing gentle narrative context and organic depth';
-      atmosphericMood = 'warm golden rim lighting outlining the silhouette, subtle atmospheric dust motes floating in soft ambient light beams, evocative emotional depth';
+      sceneDirection = `A natural, lifelike portrait of ${raw}, expressive eyes, balanced natural daylight, authentic setting with soft background depth`;
       break;
-
     case 'animal':
-      enhancedSubjectDescription = `An extraordinary, lifelike depiction of ${raw}, showcasing realistic fur, feather, or scale textures with authentic natural sheen, highly expressive eyes full of intelligence, and an agile, dignified posture`;
-      contextualSetting = 'immersed in its natural pristine habitat with lush textured terrain, rich foliage, and realistic organic depth';
-      atmosphericMood = 'golden hour sunlight filtering through the canopy, soft morning mist, crisp droplets of dew, breathtaking National Geographic wildlife realism';
+      sceneDirection = `A natural, detailed photograph of ${raw} in a fitting outdoor environment, warm natural daylight, sharp coat and facial detail, soft background depth`;
       break;
-
     case 'vehicle':
-      enhancedSubjectDescription = `An immaculate, aerodynamic presentation of ${raw}, displaying mirror-finish polished paintwork with crisp environment reflections, intricate mechanical details in the wheels, brake calipers, and body contours, and sleek aggressive styling`;
-      contextualSetting = 'positioned on an open winding coastal highway at dusk or within a minimalist modern architectural pavilion';
-      atmosphericMood = 'dramatic low-angle hero perspective, headlights casting sharp volumetric beams through evening twilight, subtle road spray and dynamic reflections';
+      sceneDirection = `A crisp, dynamic photograph of ${raw} on an open scenic road at golden hour, realistic reflections, natural lighting and depth`;
       break;
-
     case 'landscape':
-      enhancedSubjectDescription = `A panoramic, majestic vista of ${raw}, featuring layered geological depth, sweeping mountain ridges or coastal horizons, and rich organic ground textures from alpine wildflowers to rugged weathered stone`;
-      contextualSetting = 'under an expansive dramatic sky with sculpted billowing clouds and atmospheric haze extending toward the distant horizon';
-      atmosphericMood = 'spectacular golden hour lighting, radiant warm rays piercing mountain crevices, reflecting crystal-clear water with soft ripples, serene and breathtaking majesty';
+      sceneDirection = `A sweeping, natural landscape photograph of ${raw}, layered atmospheric depth, warm natural sunlight, rich realistic terrain`;
       break;
-
     case 'cityscape':
-      enhancedSubjectDescription = `A bustling, visually rich cityscape capturing ${raw}, featuring authentic material textures such as weathered brick, brushed steel, reflective glass curtain walls, and intricate street-level geometry`;
-      contextualSetting = 'surrounded by an atmospheric urban environment with street-level life, ambient glow from interior windows, and balanced architectural perspective';
-      atmosphericMood = 'dusk twilight atmosphere with glowing ambient streetlamps, soft wet pavement reflections, volumetric fog, and pristine architectural balance';
+      sceneDirection = `A vivid street-level photograph of ${raw}, natural ambient lighting, authentic architectural detail, balanced depth`;
       break;
-
     case 'architecture':
-      enhancedSubjectDescription = `A masterfully designed architectural presentation of ${raw}, featuring authentic material textures such as brushed steel, cast concrete, warm timber slats, and floor-to-ceiling glass pavilions`;
-      contextualSetting = 'seamlessly integrated into a manicured landscape with serene reflecting pools, lush greenery, and sculptural exterior lighting';
-      atmosphericMood = 'balanced architectural twilight lighting, warm interior illumination glowing through glass, crisp geometrical shadows, magazine-grade composition';
+      sceneDirection = `A clean architectural photograph of ${raw}, balanced natural daylight, crisp structural geometry and authentic materials`;
       break;
-
     case 'food':
-      enhancedSubjectDescription = `An exquisite, mouth-watering culinary presentation of ${raw}, highlighting glistening glaze, crispy textures, fresh garnish microgreens, and delicate wisps of warm steam rising`;
-      contextualSetting = 'artfully plated on dark artisanal ceramic tableware atop a rustic reclaimed timber surface with scattered raw ingredients';
-      atmosphericMood = 'soft diffused window light highlighting fresh textures, shallow macro depth of field with dreamy creamy bokeh, Michelin-star culinary photography';
+      sceneDirection = `An appetizing, natural food photograph of ${raw}, warm diffused daylight, crisp fresh textures, shallow depth of field`;
       break;
-
     case 'macro':
-      enhancedSubjectDescription = `An astonishing extreme macro photograph of ${raw}, revealing microscopic crystalline patterns, delicate surface venation, and shimmering light refraction with intense tactile detail`;
-      contextualSetting = 'framed against a softly blurred abstract background of complementary organic hues';
-      atmosphericMood = 'precision ring-light illumination, sparkling prismatic caustic highlights, razor-sharp focal plane with creamy smooth bokeh falloff';
+      sceneDirection = `A sharp close-up photograph of ${raw}, delicate surface texture, soft natural lighting, smooth background blur`;
       break;
-
     default:
-      enhancedSubjectDescription = `A visually arresting, intricately detailed depiction of ${raw}, rendered with impeccable attention to form, proportion, and tactile material qualities`;
-      contextualSetting = 'set within a cohesive, rich environment providing depth, scale, and compelling context';
-      atmosphericMood = 'dynamic lighting with balanced contrast between warm specular highlights and deep soft shadows, cinematic atmosphere';
+      sceneDirection = `A clean, natural, highly detailed depiction of ${raw}, cohesive setting, balanced natural lighting, sharp focus and realistic textures`;
       break;
   }
 
-  // Assemble the unified Ayatrisya Vision prompt
-  const parts = [
-    enhancedSubjectDescription,
-    contextualSetting,
-    atmosphericMood,
-    styleConfig.medium,
-    styleConfig.lighting,
-    styleConfig.optics,
-    styleConfig.renderNotes,
-  ];
-
-  const enhancedPrompt = parts.filter(Boolean).join(', ');
+  const enhancedPrompt = sceneDirection;
   const negativePrompt = getNegativePromptForStyle(requestedStyle);
 
   return {
@@ -231,7 +212,7 @@ export function enhanceImagePrompt(
     negativePrompt,
     detectedSubject: detectedSubjectType,
     detectedStyle: requestedStyle,
-    enhancementSummary: `Enhanced into an Ayatrisya Vision cinematic composition with ${detectedSubjectType} specifics, ${requestedStyle} lighting, and optical depth.`,
+    enhancementSummary: `Directed natural ${detectedSubjectType} composition.`,
   };
 }
 
