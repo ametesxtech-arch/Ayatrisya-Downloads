@@ -51,6 +51,7 @@ const NATURAL_IMAGE_PATTERNS = [
 const EXPLANATORY_GUARDS = [
   /\b(?:how\s+(?:does|do|can|is)|why\s+(?:does|do|is)|what\s+is|explain|describe|tell\s+me\s+about|compare|difference\s+between|tutorial|guide)\b/i,
   /\b(?:how\s+to\s+generate|how\s+image\s+generation\s+works)\b/i,
+  /\b(?:show\s+me\s+(?:real\s+|actual\s+)?(?:pictures?|images?|photos?|screenshots?|examples?)|find\s+(?:reference\s+)?(?:images?|pictures?|photos?)|reference\s+images?|real\s+pictures?)\b/i,
   /\b(?:code|function|algorithm|library|api|script|python|javascript|model)\b/i,
 ];
 
@@ -64,8 +65,8 @@ export function extractPreviousImagePrompt(history?: ChatHistoryTurn[]): string 
     const turn = history[i];
     const text = turn.content || "";
 
-    // 1. Look for assistant generation notice: Generated image for **"<prompt>"**:
-    const assistantMatch = /Generated image for \*\*"([^"]+)"\*\*/i.exec(text);
+    // 1. Look for assistant generation notice
+    const assistantMatch = /(?:Here is the generated image for|Generated image for) \*\*"([^"]+)"\*\*/i.exec(text);
     if (assistantMatch && assistantMatch[1]) {
       return assistantMatch[1].trim();
     }

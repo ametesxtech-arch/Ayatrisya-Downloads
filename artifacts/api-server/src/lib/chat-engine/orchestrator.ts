@@ -13,7 +13,7 @@ import { AyatrisyaChatModel } from "./ayatrisya-provider";
 import { HfChatProvider } from "./hf-provider";
 import { GeminiChatProvider } from "./gemini-provider";
 import { CloudflareChatProvider } from "./cloudflare-provider";
-import { formatSourcesSection } from "../web-search";
+import { formatSourcesSection, formatVisualGalleryBlock } from "../web-search";
 import { orchestrator, type OrchestratedContext } from "../orchestrator/orchestrator";
 import type {
   ChatGenerationRequest,
@@ -399,6 +399,9 @@ export class ChatProviderOrchestrator {
         );
 
         let responseText = result.text;
+        if (orchestratedContext.imageSearchResults?.length > 0 && !responseText.includes("```visual-gallery")) {
+          responseText += formatVisualGalleryBlock(orchestratedContext.imageSearchResults);
+        }
         if (orchestratedContext.webSearchResults.length > 0) {
           const hasSources = /###\s*(🌐\s*)?(sources|references)/i.test(responseText) ||
             orchestratedContext.webSearchResults.some((s) => responseText.includes(s.link));
@@ -541,7 +544,11 @@ export class ChatProviderOrchestrator {
         },
       );
 
-      // Append web search sources to stream if available
+      // Append real retrieved reference images gallery & web search sources to stream if available
+      if (orchestratedContext.imageSearchResults?.length > 0) {
+        const galleryBlock = formatVisualGalleryBlock(orchestratedContext.imageSearchResults);
+        writeStreamChunk({ token: galleryBlock });
+      }
       if (orchestratedContext.webSearchResults.length > 0) {
         const sourcesBlock = formatSourcesSection(orchestratedContext.webSearchResults);
         writeStreamChunk({ token: sourcesBlock });

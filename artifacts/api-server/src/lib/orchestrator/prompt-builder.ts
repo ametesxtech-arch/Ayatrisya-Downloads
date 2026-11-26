@@ -252,6 +252,12 @@ Provide an optimal algorithmic solution:
       break;
   }
 
+  instructions.push(`
+RESPONSE PRESENTATION & EXPRESSIVE COMMUNICATION GUIDELINES:
+1. Structure responses cleanly using Markdown: H2/H3 headings, bullet/numbered lists, comparison tables where helpful, syntax-highlighted fenced code blocks, and LaTeX math ($...$ / $$...$$).
+2. Use natural, contextual emojis as visual anchors where appropriate (e.g., 👋 greetings, 💡 ideas/explanations, 🔍 research, 🧠 reasoning, ⚙️ technical steps, 🚀 progress, ⚠️ warnings, ✅ completed, 📊 stats, 🎨 creative, 🏗️ 3D/architecture) without overusing them in every sentence.
+3. Never invent URLs, image links, citations, or facts. When reference images or web sources are provided in context, summarize findings clearly and reference the consulted sources.`);
+
   return instructions.join("\n\n");
 }
 

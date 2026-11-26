@@ -33,6 +33,7 @@ import {
   CitationBlockRenderer,
   ArtifactBlockRenderer,
 } from './interactive-blocks';
+import { VisualGalleryRenderer } from './interactive-blocks/VisualGalleryRenderer';
 import { detectUniversalInteractiveContent } from './interactive-blocks/interactive-detector';
 import { useOptionalCanvas } from './canvas/CanvasContext';
 import { downloadZip } from '@/lib/zip-export';
@@ -114,6 +115,21 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
       : '';
   const langLower = rawLang.trim().toLowerCase();
   const language = rawLang.trim().toUpperCase() || 'CODE';
+
+  // Real web-retrieved reference image gallery block
+  if (langLower === 'visual-gallery') {
+    try {
+      const parsed = JSON.parse(text) as { images?: unknown[] };
+      if (parsed && Array.isArray(parsed.images)) {
+        return <VisualGalleryRenderer images={parsed.images as any} />;
+      }
+    } catch {
+      if (isStreaming) {
+        return <InteractiveBlockSkeleton />;
+      }
+    }
+    return null;
+  }
 
   // Automatic diagram/flowchart detection
   if (/^(mermaid|flowchart|sequenceDiagram|stateDiagram|erDiagram)$/i.test(langLower)) {

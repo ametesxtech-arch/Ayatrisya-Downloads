@@ -2,7 +2,14 @@ import { classifyConversationIntent, type IntentClassificationResult } from "./c
 import { buildOrchestratorInstructions } from "./prompt-builder";
 import { normalizeUniversalResponse } from "../response-protocol/normalizer";
 import type { UniversalResponse } from "../response-protocol/schema";
-import { searchInternet, shouldSearchInternet, type SearchResult } from "../web-search";
+import {
+  searchInternet,
+  searchImages,
+  shouldSearchInternet,
+  shouldSearchImages,
+  type SearchResult,
+  type ImageSearchResult,
+} from "../web-search";
 
 export type BackendActivityState =
   | "idle"
@@ -79,6 +86,7 @@ export interface OrchestratedContext {
   classification: IntentClassificationResult;
   augmentedSystemPrompt: string;
   webSearchResults: SearchResult[];
+  imageSearchResults: ImageSearchResult[];
   webSearchContext: string;
 }
 
@@ -168,34 +176,56 @@ export class ConversationalOrchestrator {
     }
 
     let webSearchResults: SearchResult[] = [];
+    let imageSearchResults: ImageSearchResult[] = [];
     let webSearchContext = "";
 
-    // Run real web search if needed or research intent detected
-    if (classification.intent === "research_query" || shouldSearchInternet(lastUserMsg)) {
+    const wantsWebSearch = classification.intent === "research_query" || shouldSearchInternet(lastUserMsg);
+    const wantsImageSearch = shouldSearchImages(lastUserMsg);
+
+    // Run real web search & real image retrieval in parallel
+    if (wantsWebSearch || wantsImageSearch) {
       input.onActivity?.({
         state: "searching",
-        detail: "Web search started",
+        detail: wantsImageSearch ? "Searching web & visual references" : "Web search started",
         timestamp: Date.now(),
       });
       try {
-        const results = await searchInternet(lastUserMsg, 5);
+        const [results, imgResults] = await Promise.all([
+          wantsWebSearch ? searchInternet(lastUserMsg, 5) : Promise.resolve([]),
+          wantsImageSearch ? searchImages(lastUserMsg, 4) : Promise.resolve([]),
+        ]);
+        if (imgResults && imgResults.length > 0) {
+          imageSearchResults = imgResults;
+        }
         if (results && results.length > 0) {
           webSearchResults = results;
+        }
+        if (webSearchResults.length > 0 || imageSearchResults.length > 0) {
+          const totalSources = webSearchResults.length + imageSearchResults.length;
           input.onActivity?.({
             state: "reading_sources",
-            detail: `${results.length} source${results.length === 1 ? "" : "s"} retrieved`,
-            sourceCount: results.length,
+            detail: `${totalSources} source${totalSources === 1 ? "" : "s"} retrieved`,
+            sourceCount: totalSources,
             timestamp: Date.now(),
           });
+          const webText = webSearchResults.length
+            ? "\n\nLive Internet Search Results:\n" +
+              webSearchResults.map((r, i) => `[${i + 1}] "${r.title}": ${r.snippet} (Source: ${r.link})`).join("\n")
+            : "";
+          const imgText = imageSearchResults.length
+            ? "\n\nRetrieved Real Reference Images (rendered automatically in the Visual Gallery):\n" +
+              imageSearchResults.map((img, i) => `[Img ${i + 1}] "${img.title}" (${img.sourceName}) - ${img.sourceUrl}`).join("\n") +
+              "\nDo NOT claim you cannot display images or invent fake image URLs — genuine reference images are attached automatically."
+            : "";
           webSearchContext =
-            "\n\nLive Internet Search Results:\n" +
-            results.map((r, i) => `[${i + 1}] "${r.title}": ${r.snippet} (Source: ${r.link})`).join("\n") +
+            webText +
+            imgText +
             "\n\nCRITICAL INSTRUCTION FOR SOURCES CITATION:\n" +
-            "Use the live web search results above to provide accurate, up-to-date facts. At the very end of your response, you MUST ALWAYS provide a dedicated '### 🌐 Sources & References' section with numbered markdown links to all consulted sources.";
+            "Use the live web search results above to provide accurate, up-to-date facts. At the very end of your response, provide a dedicated '### 🌐 Sources & References' section with numbered markdown links to consulted sources.";
           input.onActivity?.({
             state: "synthesizing",
             detail: "Sources analyzed",
-            sourceCount: results.length,
+            sourceCount: totalSources,
             timestamp: Date.now(),
           });
         }
@@ -235,6 +265,7 @@ export class ConversationalOrchestrator {
       classification,
       augmentedSystemPrompt,
       webSearchResults,
+      imageSearchResults,
       webSearchContext,
     };
   }
