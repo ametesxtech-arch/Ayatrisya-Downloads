@@ -340,3 +340,199 @@ export function createSpeechRecognizer(options: {
     isSupported: true,
   };
 }
+
+/**
+ * Sequential Audio Chunk Player for gap-free, ordered TTS playback with Web Audio output amplitude analysis.
+ */
+export class AudioChunkPlayer {
+  private queue: Array<{ url: string; rate: number }> = [];
+  private currentAudio: HTMLAudioElement | null = null;
+  private isPlayingFlag = false;
+  private isPausedFlag = false;
+  private rate = 1.0;
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private dataBuf: Uint8Array<ArrayBuffer> | null = null;
+  private onIdleCb?: () => void;
+  private onStartCb?: () => void;
+  private onErrorCb?: (err: Error) => void;
+
+  constructor(callbacks?: {
+    onStart?: () => void;
+    onIdle?: () => void;
+    onError?: (err: Error) => void;
+  }) {
+    this.onStartCb = callbacks?.onStart;
+    this.onIdleCb = callbacks?.onIdle;
+    this.onErrorCb = callbacks?.onError;
+  }
+
+  setCallbacks(callbacks: {
+    onStart?: () => void;
+    onIdle?: () => void;
+    onError?: (err: Error) => void;
+  }) {
+    this.onStartCb = callbacks.onStart;
+    this.onIdleCb = callbacks.onIdle;
+    this.onErrorCb = callbacks.onError;
+  }
+
+  setRate(rate: number) {
+    this.rate = Math.max(0.5, Math.min(2.0, rate));
+    if (this.currentAudio) {
+      this.currentAudio.playbackRate = this.rate;
+    }
+  }
+
+  enqueueBase64(base64: string, mimeType = 'audio/wav') {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mimeType });
+    this.enqueueBlob(blob);
+  }
+
+  enqueueBlob(blob: Blob) {
+    if (typeof URL === 'undefined' || typeof Audio === 'undefined') return;
+    const url = URL.createObjectURL(blob);
+    this.queue.push({ url, rate: this.rate });
+    if (!this.isPlayingFlag && !this.isPausedFlag) {
+      this.playNext();
+    }
+  }
+
+  private attachAnalyser(audio: HTMLAudioElement) {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this.audioCtx) {
+        this.audioCtx = new AudioCtx();
+      }
+      if (this.audioCtx.state === 'suspended') {
+        void this.audioCtx.resume();
+      }
+      const source = this.audioCtx.createMediaElementSource(audio);
+      const analyser = this.audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.8;
+      source.connect(analyser);
+      analyser.connect(this.audioCtx.destination);
+      this.analyser = analyser;
+      this.dataBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    } catch {
+      // Fallback safely when Web Audio media element source is unavailable (e.g., jsdom)
+    }
+  }
+
+  private playNext() {
+    const next = this.queue.shift();
+    if (!next) {
+      this.isPlayingFlag = false;
+      this.currentAudio = null;
+      this.onIdleCb?.();
+      return;
+    }
+
+    const audio = new Audio(next.url);
+    audio.playbackRate = this.rate;
+    this.currentAudio = audio;
+    const wasIdle = !this.isPlayingFlag;
+    this.isPlayingFlag = true;
+    this.attachAnalyser(audio);
+
+    if (wasIdle) {
+      this.onStartCb?.();
+    }
+
+    const cleanup = () => {
+      URL.revokeObjectURL(next.url);
+    };
+
+    audio.onended = () => {
+      cleanup();
+      if (this.currentAudio === audio) {
+        this.playNext();
+      }
+    };
+
+    audio.onerror = () => {
+      cleanup();
+      this.onErrorCb?.(new Error('Audio chunk playback failed'));
+      if (this.currentAudio === audio) {
+        this.playNext();
+      }
+    };
+
+    void audio.play().catch((err) => {
+      cleanup();
+      this.onErrorCb?.(err instanceof Error ? err : new Error('Audio playback blocked'));
+      if (this.currentAudio === audio) {
+        this.playNext();
+      }
+    });
+  }
+
+  getOutputAmplitude(): number {
+    if (!this.isPlayingFlag || this.isPausedFlag || !this.analyser || !this.dataBuf) {
+      return 0;
+    }
+    this.analyser.getByteFrequencyData(this.dataBuf);
+    let sum = 0;
+    for (let i = 0; i < this.dataBuf.length; i++) {
+      sum += this.dataBuf[i];
+    }
+    return Math.min(1, sum / (this.dataBuf.length * 255) * 2.1);
+  }
+
+  pause() {
+    this.isPausedFlag = true;
+    this.currentAudio?.pause();
+  }
+
+  resume() {
+    this.isPausedFlag = false;
+    if (this.currentAudio) {
+      void this.currentAudio.play().catch(() => {});
+    } else if (this.queue.length > 0) {
+      this.playNext();
+    }
+  }
+
+  stop() {
+    for (const item of this.queue) {
+      try {
+        URL.revokeObjectURL(item.url);
+      } catch {}
+    }
+    this.queue = [];
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.pause();
+        this.currentAudio.src = '';
+      } catch {}
+      this.currentAudio = null;
+    }
+    this.isPlayingFlag = false;
+    this.isPausedFlag = false;
+  }
+
+  isPlaying(): boolean {
+    return this.isPlayingFlag && !this.isPausedFlag;
+  }
+
+  hasPending(): boolean {
+    return this.isPlayingFlag || this.queue.length > 0;
+  }
+
+  dispose() {
+    this.stop();
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    this.analyser = null;
+    this.dataBuf = null;
+  }
+}

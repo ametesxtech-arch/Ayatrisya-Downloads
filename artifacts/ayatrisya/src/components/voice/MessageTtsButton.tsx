@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Volume2, VolumeX, Pause, Play, Settings2 } from 'lucide-react';
-import { speakText, type SpeechPlayHandle } from './voice-utils';
+import React, { useEffect, useRef, useState } from 'react';
+import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
+import { getSelectedVoiceProfileId, streamServerTts } from './voice-client';
+import { AudioChunkPlayer, cleanTextForSpeech, speakText, type SpeechPlayHandle } from './voice-utils';
 
 interface MessageTtsButtonProps {
   content: string;
@@ -14,35 +15,46 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
 
   const handleRef = useRef<SpeechPlayHandle | null>(null);
+  const playerRef = useRef<AudioChunkPlayer | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
-      if (handleRef.current) {
-        handleRef.current.stop();
-      }
+      abortRef.current?.abort();
+      handleRef.current?.stop();
+      playerRef.current?.dispose();
     };
   }, []);
 
-  const handleToggle = () => {
-    if (isPlaying) {
-      if (isPaused) {
-        handleRef.current?.resume();
-        setIsPaused(false);
-      } else {
-        handleRef.current?.pause();
-        setIsPaused(true);
-      }
-      return;
-    }
+  const stopAll = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    handleRef.current?.stop();
+    handleRef.current = null;
+    playerRef.current?.stop();
+    setIsPlaying(false);
+    setIsPaused(false);
+  };
 
-    // Start speaking
-    const handle = speakText(content, {
-      rate,
+  const startPlayback = async (targetRate: number) => {
+    stopAll();
+    const cleaned = cleanTextForSpeech(content);
+    if (!cleaned.trim()) return;
+
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    if (!playerRef.current) {
+      playerRef.current = new AudioChunkPlayer();
+    }
+    const player = playerRef.current;
+    player.setRate(targetRate);
+    player.setCallbacks({
       onStart: () => {
         setIsPlaying(true);
         setIsPaused(false);
       },
-      onEnd: () => {
+      onIdle: () => {
         setIsPlaying(false);
         setIsPaused(false);
       },
@@ -52,41 +64,69 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
       },
     });
 
-    handleRef.current = handle;
+    try {
+      setIsPlaying(true);
+      setIsPaused(false);
+      await streamServerTts(
+        {
+          text: cleaned,
+          voice: getSelectedVoiceProfileId(),
+          speed: targetRate,
+          signal: ac.signal,
+        },
+        (chunk) => {
+          if (!ac.signal.aborted) {
+            player.enqueueBase64(chunk.audioBase64, chunk.mimeType);
+          }
+        },
+      );
+      if (!player.hasPending() && !ac.signal.aborted) {
+        setIsPlaying(false);
+      }
+    } catch {
+      if (ac.signal.aborted) return;
+      // Fallback to browser SpeechSynthesis if offline or server unavailable
+      const handle = speakText(cleaned, {
+        rate: targetRate,
+        onStart: () => {
+          setIsPlaying(true);
+          setIsPaused(false);
+        },
+        onEnd: () => {
+          setIsPlaying(false);
+          setIsPaused(false);
+        },
+        onError: () => {
+          setIsPlaying(false);
+          setIsPaused(false);
+        },
+      });
+      handleRef.current = handle;
+    }
   };
 
-  const handleStop = () => {
-    if (handleRef.current) {
-      handleRef.current.stop();
+  const handleToggle = () => {
+    if (isPlaying) {
+      if (isPaused) {
+        playerRef.current?.resume();
+        handleRef.current?.resume();
+        setIsPaused(false);
+      } else {
+        playerRef.current?.pause();
+        handleRef.current?.pause();
+        setIsPaused(true);
+      }
+      return;
     }
-    setIsPlaying(false);
-    setIsPaused(false);
+    void startPlayback(rate);
   };
 
   const changeRate = (newRate: number) => {
     setRate(newRate);
     setShowSpeedMenu(false);
-    if (isPlaying) {
-      // Restart at new rate
-      handleStop();
-      setTimeout(() => {
-        const handle = speakText(content, {
-          rate: newRate,
-          onStart: () => {
-            setIsPlaying(true);
-            setIsPaused(false);
-          },
-          onEnd: () => {
-            setIsPlaying(false);
-            setIsPaused(false);
-          },
-          onError: () => {
-            setIsPlaying(false);
-            setIsPaused(false);
-          },
-        });
-        handleRef.current = handle;
-      }, 50);
+    playerRef.current?.setRate(newRate);
+    if (isPlaying && handleRef.current) {
+      void startPlayback(newRate);
     }
   };
 
@@ -124,7 +164,7 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
       {isPlaying && (
         <button
           type="button"
-          onClick={handleStop}
+          onClick={stopAll}
           className="chat-action grid size-7 place-items-center rounded-md text-slate-400 hover:bg-white/[.07] hover:text-rose-300"
           aria-label="Stop reading message aloud"
           title="Stop reading"
@@ -134,7 +174,6 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
         </button>
       )}
 
-      {/* Speed control selector dropdown toggle */}
       <button
         type="button"
         onClick={() => setShowSpeedMenu(!showSpeedMenu)}
@@ -148,7 +187,7 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
 
       {showSpeedMenu && (
         <div
-          className="absolute bottom-full right-0 mb-1 z-30 flex flex-col rounded-lg border border-white/10 bg-[#161720] p-1 shadow-xl backdrop-blur-md"
+          className="absolute bottom-full right-0 z-30 mb-1 flex flex-col rounded-lg border border-white/10 bg-[#161720] p-1 shadow-xl backdrop-blur-md"
           role="menu"
         >
           {[0.75, 1.0, 1.25, 1.5].map((s) => (
@@ -158,7 +197,7 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
               onClick={() => changeRate(s)}
               className={`rounded px-2.5 py-1 text-left font-mono text-xs transition-colors ${
                 rate === s
-                  ? 'bg-teal-500/20 text-teal-300 font-semibold'
+                  ? 'bg-teal-500/20 font-semibold text-teal-300'
                   : 'text-slate-300 hover:bg-white/[.08]'
               }`}
             >

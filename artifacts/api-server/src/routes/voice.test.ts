@@ -111,4 +111,100 @@ describe("Voice Intelligence & Speech Synthesis API", () => {
     const data = (await res.json()) as any;
     expect(data.error).toBeDefined();
   });
+
+  it("streams ordered sentence audio chunks via POST /api/voice/tts/stream", async () => {
+    const res = await fetch(`${baseUrl}/api/voice/tts/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: userAuth,
+      },
+      body: JSON.stringify({
+        text: "First sentence ready immediately. Second sentence follows cleanly!",
+        voice: "ayatrisya-neural",
+        speed: 1.0,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    const chunks = raw
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(chunks.length).toBe(2);
+    expect(chunks[0].index).toBe(0);
+    expect(chunks[1].index).toBe(1);
+    expect(typeof chunks[0].audioBase64).toBe("string");
+    expect(Buffer.from(chunks[0].audioBase64, "base64").toString("ascii", 0, 4)).toBe("RIFF");
+  });
+
+  it("enforces explicit consent and supports custom Voice Studio profile CRUD", async () => {
+    // Reject without consentConfirmed + authorizedOwner
+    const badRes = await fetch(`${baseUrl}/api/voice/profiles`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: userAuth },
+      body: JSON.stringify({ name: "Unauthorized Clone", consentConfirmed: false, authorizedOwner: true }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // Create with explicit consent
+    const createRes = await fetch(`${baseUrl}/api/voice/profiles`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: userAuth },
+      body: JSON.stringify({
+        name: "Studio Presenter",
+        baseVoice: "ayatrisya-professional",
+        language: "en-IN",
+        style: "professional",
+        speed: 1.1,
+        pitch: 0.95,
+        consentConfirmed: true,
+        authorizedOwner: true,
+        isDefault: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = ((await createRes.json()) as any).profile;
+    expect(created.name).toBe("Studio Presenter");
+    expect(created.isDefault).toBe(true);
+
+    // Rename & update
+    const patchRes = await fetch(`${baseUrl}/api/voice/profiles/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: userAuth },
+      body: JSON.stringify({ name: "Studio Presenter v2" }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(((await patchRes.json()) as any).profile.name).toBe("Studio Presenter v2");
+
+    // Delete
+    const delRes = await fetch(`${baseUrl}/api/voice/profiles/${created.id}`, {
+      method: "DELETE",
+      headers: { Authorization: userAuth },
+    });
+    expect(delRes.status).toBe(200);
+  });
+
+  it("reports honest 503 when no server STT backend is loaded instead of fake text", async () => {
+    const res = await fetch(`${baseUrl}/api/voice/stt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: userAuth },
+      body: JSON.stringify({ audioBase64: "UklGRiQAAABXQVZFZm10IBAAAAABAAEA" }),
+    });
+    expect(res.status).toBe(503);
+    const data = (await res.json()) as any;
+    expect(data.success).toBe(false);
+    expect(data.error).toBe("server_stt_unavailable");
+  });
+
+  it("exposes /api/voice/status and /api/voice/metrics", async () => {
+    const statusRes = await fetch(`${baseUrl}/api/voice/status`);
+    expect(statusRes.status).toBe(200);
+    const metricsRes = await fetch(`${baseUrl}/api/voice/metrics`);
+    expect(metricsRes.status).toBe(200);
+    const m = (await metricsRes.json()) as any;
+    expect(m.totalRequests).toBeGreaterThan(0);
+  });
 });

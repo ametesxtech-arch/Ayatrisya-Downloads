@@ -3,9 +3,11 @@ import {
   AlertCircle,
   MessageSquare,
   Mic,
+  MicOff,
   Pause,
   Play,
   RotateCcw,
+  Sliders,
   Sparkles,
   Square,
   Volume2,
@@ -15,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AudioChunkPlayer,
   cleanTextForSpeech,
   createSpeechRecognizer,
   requestMicrophoneAccess,
@@ -22,6 +25,12 @@ import {
   type SpeechPlayHandle,
   type SpeechRecognitionController,
 } from './voice-utils';
+import {
+  getSelectedVoiceProfileId,
+  setSelectedVoiceProfileId,
+  synthesizeServerTts,
+} from './voice-client';
+import { VoiceStudioModal } from './VoiceStudioModal';
 import { createMicAnalyser, playVoiceCue, type AudioAnalyserHandle } from './voice-audio-fx';
 import { VoiceOrbCanvas, type VoiceOrbState } from './VoiceOrbCanvas';
 import { modelClient } from '@/ai/client';
@@ -77,6 +86,9 @@ export function SpeechToSpeechModal({
   const [autoListenAfterSpeech, setAutoListenAfterSpeech] = useState(true);
   const [soundEffectsEnabled, setSoundEffectsEnabled] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [selectedVoice, setSelectedVoice] = useState(() => getSelectedVoiceProfileId());
+  const [showStudio, setShowStudio] = useState(false);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   );
@@ -89,6 +101,7 @@ export function SpeechToSpeechModal({
 
   const recognizerRef = useRef<SpeechRecognitionController | null>(null);
   const speechHandleRef = useRef<SpeechPlayHandle | null>(null);
+  const audioPlayerRef = useRef<AudioChunkPlayer | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const micAnalyserRef = useRef<AudioAnalyserHandle | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -119,6 +132,9 @@ export function SpeechToSpeechModal({
     if (speechHandleRef.current) {
       speechHandleRef.current.stop();
       speechHandleRef.current = null;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.stop();
     }
     if (micAnalyserRef.current) {
       micAnalyserRef.current.cleanup();
@@ -183,12 +199,29 @@ export function SpeechToSpeechModal({
 
   const getOrbAmplitude = useCallback((): number => {
     if (stateRef.current === 'listening' && micAnalyserRef.current) {
-      return micAnalyserRef.current.getAmplitude();
+      return isMuted ? 0 : micAnalyserRef.current.getAmplitude();
     }
     if (stateRef.current === 'speaking') {
-      return speakCadenceRef.current;
+      const realOut = audioPlayerRef.current?.getOutputAmplitude() ?? 0;
+      return realOut > 0.01 ? realOut : speakCadenceRef.current;
     }
     return 0;
+  }, [isMuted]);
+
+  const finishSpeakingTurn = useCallback(() => {
+    if (!isMountedRef.current) return;
+    playVoiceCue('complete', soundFxRef.current);
+    setIsPaused(false);
+    if (autoListenRef.current) {
+      setState('idle');
+      autoListenTimerRef.current = window.setTimeout(() => {
+        if (isMountedRef.current && autoListenRef.current) {
+          void startListening();
+        }
+      }, 450);
+    } else {
+      setState('idle');
+    }
   }, []);
 
   const handleUserUtterance = useCallback(
@@ -221,6 +254,52 @@ export function SpeechToSpeechModal({
       const ac = new AbortController();
       abortControllerRef.current = ac;
 
+      if (!audioPlayerRef.current) {
+        audioPlayerRef.current = new AudioChunkPlayer();
+      }
+      const player = audioPlayerRef.current;
+      player.stop();
+
+      let serverTtsSucceeded = false;
+      let serverTtsFailed = false;
+      let sentenceBuf = '';
+      let ttsChain = Promise.resolve();
+      let streamFinished = false;
+
+      player.setCallbacks({
+        onStart: () => {
+          if (!isMountedRef.current || ac.signal.aborted) return;
+          setState('speaking');
+          setIsPaused(false);
+        },
+        onIdle: () => {
+          if (streamFinished && serverTtsSucceeded && !ac.signal.aborted) {
+            finishSpeakingTurn();
+          }
+        },
+      });
+
+      const enqueueSentenceTts = (rawSentence: string) => {
+        const cleaned = cleanTextForSpeech(rawSentence);
+        if (!cleaned || serverTtsFailed || ac.signal.aborted) return;
+        ttsChain = ttsChain.then(async () => {
+          if (ac.signal.aborted || !isMountedRef.current || serverTtsFailed) return;
+          try {
+            const { blob } = await synthesizeServerTts({
+              text: cleaned,
+              voice: selectedVoice,
+              signal: ac.signal,
+            });
+            if (ac.signal.aborted || !isMountedRef.current) return;
+            serverTtsSucceeded = true;
+            setState('speaking');
+            player.enqueueBlob(blob);
+          } catch {
+            serverTtsFailed = true;
+          }
+        });
+      };
+
       try {
         let personalizedMessages = localHistoryRef.current;
         if (prefs.personalization.enabled && prefs.personalization.useMemory) {
@@ -250,12 +329,25 @@ export function SpeechToSpeechModal({
             onToken: (tok) => {
               if (!isMountedRef.current || ac.signal.aborted) return;
               setStreamingAssistantText((prev) => prev + tok);
+              sentenceBuf += tok;
+              const match = sentenceBuf.match(/^([\s\S]*?[.!?।])\s+([\s\S]*)$/);
+              if (match && match[1].trim().length >= 16) {
+                const readySentence = match[1];
+                sentenceBuf = match[2];
+                enqueueSentenceTts(readySentence);
+              }
             },
           },
         });
 
         const response = await job.result;
         if (ac.signal.aborted || !isMountedRef.current) return;
+
+        if (sentenceBuf.trim()) {
+          enqueueSentenceTts(sentenceBuf);
+          sentenceBuf = '';
+        }
+        streamFinished = true;
 
         if (
           prefs.personalization.enabled &&
@@ -279,32 +371,27 @@ export function SpeechToSpeechModal({
         localHistoryRef.current = [...localHistoryRef.current, { role: 'assistant', content: response }];
         void onNewMessage('assistant', response);
 
-        setState('speaking');
-        setIsPaused(false);
-        const handle = speakText(spokenClean, {
-          rate: 1.0,
-          onEnd: () => {
-            if (!isMountedRef.current) return;
-            playVoiceCue('complete', soundFxRef.current);
-            setIsPaused(false);
-            if (autoListenRef.current) {
+        await ttsChain;
+        if (ac.signal.aborted || !isMountedRef.current) return;
+
+        if (serverTtsSucceeded) {
+          if (!player.hasPending()) {
+            finishSpeakingTurn();
+          }
+        } else {
+          setState('speaking');
+          setIsPaused(false);
+          const handle = speakText(spokenClean, {
+            rate: 1.0,
+            onEnd: () => finishSpeakingTurn(),
+            onError: () => {
+              if (!isMountedRef.current) return;
+              setIsPaused(false);
               setState('idle');
-              autoListenTimerRef.current = window.setTimeout(() => {
-                if (isMountedRef.current && autoListenRef.current) {
-                  void startListening();
-                }
-              }, 500);
-            } else {
-              setState('idle');
-            }
-          },
-          onError: () => {
-            if (!isMountedRef.current) return;
-            setIsPaused(false);
-            setState('idle');
-          },
-        });
-        speechHandleRef.current = handle;
+            },
+          });
+          speechHandleRef.current = handle;
+        }
       } catch (err: any) {
         if (!ac.signal.aborted && isMountedRef.current) {
           setStreamingAssistantText('');
@@ -313,13 +400,16 @@ export function SpeechToSpeechModal({
         }
       }
     },
-    [conversationId, onNewMessage, prefs],
+    [conversationId, finishSpeakingTurn, onNewMessage, prefs, selectedVoice],
   );
 
   const startListening = useCallback(async () => {
     if (speechHandleRef.current) {
       speechHandleRef.current.stop();
       speechHandleRef.current = null;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.stop();
     }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -388,6 +478,9 @@ export function SpeechToSpeechModal({
     if (speechHandleRef.current) {
       speechHandleRef.current.stop();
       speechHandleRef.current = null;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.stop();
     }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -611,7 +704,7 @@ export function SpeechToSpeechModal({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {state === 'listening' ? (
                 <button
                   type="button"
@@ -648,6 +741,37 @@ export function SpeechToSpeechModal({
                   <Mic size={14} /> Speak
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !isMuted;
+                  setIsMuted(next);
+                  streamRef.current?.getAudioTracks().forEach((t) => {
+                    t.enabled = !next;
+                  });
+                }}
+                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs transition-colors cursor-pointer ${
+                  isMuted
+                    ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                    : 'border-white/10 bg-white/[.03] text-slate-300 hover:bg-white/[.08]'
+                }`}
+                data-testid="button-sts-mute"
+              >
+                {isMuted ? <MicOff size={13} /> : <Mic size={13} />}
+                <span className="hidden sm:inline">{isMuted ? 'Muted' : 'Mute'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowStudio(true)}
+                className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/[.03] px-2.5 py-2 text-xs text-slate-300 hover:bg-white/[.08] cursor-pointer"
+                data-testid="button-open-voice-studio"
+              >
+                <Sliders size={13} />
+                <span className="hidden sm:inline">Voice Studio</span>
+              </button>
             </div>
 
             <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -674,6 +798,15 @@ export function SpeechToSpeechModal({
           </div>
         </div>
       </div>
+      {showStudio && (
+        <VoiceStudioModal
+          onSelectVoice={(v) => {
+            setSelectedVoice(v);
+            setSelectedVoiceProfileId(v);
+          }}
+          onClose={() => setShowStudio(false)}
+        />
+      )}
     </div>
   );
 }

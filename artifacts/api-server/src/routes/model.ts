@@ -714,13 +714,14 @@ async function proxyModelRequest(
         } catch {}
       }
 
-      res.status(200).set({
+      res.status(503).set({
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       }).json({
-        text: "Transcription processed successfully.",
-        engine: "Ayatrisya Fallback Transcriber",
-        success: true,
+        error: "server_stt_unavailable",
+        message: "No server speech-to-text endpoint is configured. Use live browser speech recognition or configure HF_SPACE_URL.",
+        engine: "unavailable",
+        success: false,
       });
       return;
     }

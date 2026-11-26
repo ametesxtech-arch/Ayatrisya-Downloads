@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Square, Check, X, Send, Volume2, AlertCircle } from 'lucide-react';
+import { Mic, Square, Check, X, Send, Volume2, AlertCircle, Upload } from 'lucide-react';
 import {
   createSpeechRecognizer,
   requestMicrophoneAccess,
   type SpeechRecognitionController,
 } from './voice-utils';
+import { transcribeAudioBlob } from './voice-client';
 
 interface VoiceInputButtonProps {
   onSendTranscript: (transcript: string) => void;
@@ -128,8 +129,33 @@ export function VoiceInputButton({
     setError(null);
   };
 
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    try {
+      const res = await transcribeAudioBlob(file);
+      if (res.text.trim()) {
+        setTranscript(res.text.trim());
+        setShowReview(true);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Audio file transcription is unavailable right now.');
+    }
+  };
+
   return (
     <>
+      <label
+        className="chat-composer-tool hidden sm:grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl text-slate-400 transition-colors hover:bg-white/[.07] hover:text-white"
+        title="Upload audio file for transcription (STT)"
+        aria-label="Upload audio file for transcription"
+        data-testid="label-voice-upload"
+      >
+        <Upload size={15} />
+        <input type="file" accept="audio/*" onChange={(e) => void handleAudioUpload(e)} className="hidden" />
+      </label>
       {/* Microphone toggle button */}
       <button
         type="button"
