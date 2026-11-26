@@ -71,7 +71,9 @@ export function normalizePhoneticsForSpeech(rawText: string): string {
   text = text.replace(/\b([0-9]+)\s*mb\b/gi, "$1 megabytes");
   text = text.replace(/\b([0-9]+)\s*ms\b/gi, "$1 milliseconds");
 
-  // 4. Acronym expansion
+  // 4. Official Brand Possessives + Acronym expansion
+  text = text.replace(/\bAmetesx['’]s\b/gi, "Ah-meh-teks's");
+  text = text.replace(/\bAyatrisya['’]s\b/gi, "Ah-yah-tris-yah's");
   text = text.replace(/\b[A-Za-z]+\b/g, (word) => {
     const lower = word.toLowerCase();
     if (PHONETIC_DICTIONARY[lower]) {
