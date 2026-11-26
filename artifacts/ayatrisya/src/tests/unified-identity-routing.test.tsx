@@ -91,14 +91,15 @@ describe('Unified Ayatrisya Identity — No Exposed Provider or Fallback Labels'
     store.clear();
   });
 
-  it('displays Ayatrisya V1 Fast / V2 Best and Ayatrisya is thinking without exposing gemini or (fallback) in standard mode', () => {
+  it('hides server-side context/token telemetry in standard mode and keeps Ayatrisya V1 Fast / V2 Best identity', () => {
     const html = renderToStaticMarkup(<ChatPage path="/workspace" goto={vi.fn()} notify={vi.fn()} />);
     expect(html.toLowerCase()).not.toContain('gemini-flash-lite');
     expect(html.toLowerCase()).not.toContain('(fallback)');
+    expect(html).not.toContain('chat-context-telemetry');
 
     const chatSrc = readFileSync(resolve(__dirname, '../pages/workspace/Chat.tsx'), 'utf8');
+    expect(chatSrc).toContain("prefs.workspaceMode === 'developer' && contextTelemetry");
     expect(chatSrc).toContain("prefs.model === 'v2-best' ? 'Ayatrisya V2 Best' : 'Ayatrisya V1 Fast'");
-    expect(chatSrc).toContain("prefs.workspaceMode === 'developer' && activeProviderMeta");
     expect(chatSrc).toContain('Ayatrisya is thinking...');
   });
 });
