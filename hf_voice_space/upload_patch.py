@@ -62,29 +62,47 @@ old_fn_start = app_src.index("def synthesize_neural_voice(")
 old_fn_end = app_src.index("# ---------------------------------------------------------------------------\n# Speech-To-Text Transcription Engine")
 new_fn = '''def synthesize_neural_voice(text: str, voice_style: str = "balanced", speed: float = 1.0, language: str = "en", engine: str = "auto") -> str:
     """Synthesizes text into PCM WAV audio file using Official Pronunciation + Cloud TTS."""
+    path, _ = synthesize_neural_voice_with_meta(text, voice_style=voice_style, speed=speed, language=language, engine=engine)
+    return path
+
+
+def synthesize_neural_voice_with_meta(text: str, voice_style: str = "balanced", speed: float = 1.0, language: str = "en", engine: str = "auto") -> tuple[str, str]:
+    """Synthesizes text into PCM WAV audio file and returns (path, actual_engine_name)."""
     clean_text = (text or "").strip() or "Ayatrisya voice synthesis active."
     spoken_text = normalize_tts_text(clean_text, language) or clean_text
-    if engine == "ayatrisya-model" and _voice_model is not None:
+    if engine == "ayatrisya-model":
+        if _voice_model is None:
+            raise RuntimeError("AyatrisyaVoiceTransformer checkpoint is not loaded.")
         wav_bytes = _voice_model.synthesize_wav(spoken_text, voice_style=voice_style, speed=speed)
+        actual_engine = "ayatrisya-voice-v1"
     else:
         try:
             wav_bytes = asyncio.run(_edge_tts_wav_async(spoken_text, voice_style, speed, language))
+            actual_engine = "edge-tts"
         except Exception:
-            if _voice_model is not None:
+            if _voice_model is not None and engine != "neural":
                 wav_bytes = _voice_model.synthesize_wav(spoken_text, voice_style=voice_style, speed=speed)
+                actual_engine = "ayatrisya-voice-v1-fallback"
             else:
                 raise
     temp_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     temp_file.write(wav_bytes)
     temp_file.close()
-    return temp_file.name
+    return temp_file.name, actual_engine
 
 
 '''
+import re
 app_src = app_src[:old_fn_start] + new_fn + app_src[old_fn_end:]
-app_src = app_src.replace(
-    'speed = float(data.get("speed", 1.0)) if isinstance(data, dict) else 1.0\n\n        wav_path = synthesize_neural_voice(text, voice_style=voice, speed=speed)',
-    'speed = float(data.get("speed", 1.0)) if isinstance(data, dict) else 1.0\n        language = data.get("language", "en") if isinstance(data, dict) else "en"\n        engine = data.get("engine", "auto") if isinstance(data, dict) else "auto"\n\n        wav_path = synthesize_neural_voice(text, voice_style=voice, speed=speed, language=language, engine=engine)',
+app_src = re.sub(
+    r'speed\s*=\s*float\(data\.get\("speed",\s*1\.0\)\)\s*if\s*isinstance\(data,\s*dict\)\s*else\s*1\.0\s+wav_path\s*=\s*synthesize_neural_voice\(text,\s*voice_style=voice,\s*speed=speed\)',
+    'speed = float(data.get("speed", 1.0)) if isinstance(data, dict) else 1.0\n        language = data.get("language", "en") if isinstance(data, dict) else "en"\n        engine = data.get("engine", "auto") if isinstance(data, dict) else "auto"\n\n        wav_path, actual_engine = synthesize_neural_voice_with_meta(text, voice_style=voice, speed=speed, language=language, engine=engine)',
+    app_src,
+)
+app_src = re.sub(
+    r'"sampleRate":\s*16000,\s*"bytes":\s*len\(wav_bytes\),',
+    '"sampleRate": 16000 if actual_engine.startswith("ayatrisya-voice-v1") else 24000,\n            "engine": actual_engine,\n            "bytes": len(wav_bytes),',
+    app_src,
 )
 
 (patch_dir / "app.py").write_text(app_src, encoding="utf-8")

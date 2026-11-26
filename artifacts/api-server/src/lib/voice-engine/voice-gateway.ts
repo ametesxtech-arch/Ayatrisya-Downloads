@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { synthesizeSpeechViaHf } from "../hf-space-client";
+import { synthesizeSpeechWithMetaViaHf } from "../hf-space-client";
 import { validateAudioBuffer } from "../audio-validator";
 import { normalizePhoneticsForSpeech } from "./phonetic-normalizer";
 import { synthesizeEnhancedSpeechWav, type VoicePersona } from "./voice-synthesizer";
@@ -43,7 +43,7 @@ const TTS_CLOUD_ENDPOINT = (
   "https://grpax-ayatrisya-chat-model-server.hf.space"
 ).replace(/\/+$/, "");
 const TTS_API_KEY = process.env.TTS_API_KEY || process.env.HF_TOKEN || "";
-const TTS_TIMEOUT_MS = Math.max(2000, Number(process.env.TTS_TIMEOUT || 25000));
+const TTS_TIMEOUT_MS = Math.max(5000, Number(process.env.TTS_TIMEOUT || 45000));
 const TTS_MAX_RETRIES = Math.max(0, Math.min(4, Number(process.env.TTS_MAX_RETRIES || 2)));
 const LOCAL_DEV_WORKER_URL = ENABLE_LOCAL_TTS
   ? (process.env.AYATRISYA_VOICE_WORKER_URL || "http://127.0.0.1:8001").replace(/\/+$/, "")
@@ -305,11 +305,17 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
         if (cloudEndpoint.includes(".hf.space")) {
           const voiceStyle =
             resolvedVoice === "ayatrisya-professional" ? "male" : resolvedVoice === "ayatrisya-expressive" ? "female" : "balanced";
-          const hfBuf = await synthesizeSpeechViaHf(
+          const hfRes = await synthesizeSpeechWithMetaViaHf(
             { spaceUrl: cloudEndpoint, readToken: TTS_API_KEY || undefined },
-            { text: normalizedText, voice: voiceStyle, speed: resolvedSpeed },
+            {
+              text: normalizedText,
+              voice: voiceStyle,
+              speed: resolvedSpeed,
+              language: resolvedLanguage,
+              engine: engine === "neural-hd" ? "neural" : engine,
+            },
           );
-          const validation = validateAudioBuffer(hfBuf);
+          const validation = validateAudioBuffer(hfRes.buffer);
           if (!validation.valid) {
             throw new CloudTtsError("inference_failure", 502, validation.error || "Cloud TTS returned invalid audio.");
           }
@@ -318,9 +324,9 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
           metricsState.lastWorkerStatus = "ready";
           recordTtfa(ttfaMs);
           return {
-            buffer: hfBuf,
+            buffer: hfRes.buffer,
             mimeType: "audio/wav",
-            engine: "ayatrisya-cloud-hf",
+            engine: hfRes.engine,
             ttfaMs,
           };
         }

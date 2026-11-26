@@ -361,6 +361,8 @@ export interface HfSpeechSynthesisPayload {
   text: string;
   voice?: "balanced" | "female" | "male";
   speed?: number;
+  language?: string;
+  engine?: "auto" | "ayatrisya-model" | "neural";
 }
 
 export interface HfSpeechSynthesisResult {
@@ -368,17 +370,30 @@ export interface HfSpeechSynthesisResult {
   dataBase64: string;
   sampleRate: number;
   bytes: number;
+  engine?: string;
+}
+
+export async function synthesizeSpeechWithMetaViaHf(
+  config: HfSpaceConfig,
+  payload: HfSpeechSynthesisPayload,
+): Promise<{ buffer: Buffer; engine: string; sampleRate: number }> {
+  const res = (await callHfGradioApi(config, "synthesize_speech", [JSON.stringify(payload)])) as any;
+  if (!res || !res.dataBase64) {
+    throw new Error(res?.error || "Invalid speech synthesis response from Hugging Face Space.");
+  }
+  return {
+    buffer: Buffer.from(res.dataBase64, "base64"),
+    engine: typeof res.engine === "string" ? res.engine : "hf-space-tts",
+    sampleRate: typeof res.sampleRate === "number" ? res.sampleRate : 16000,
+  };
 }
 
 export async function synthesizeSpeechViaHf(
   config: HfSpaceConfig,
   payload: HfSpeechSynthesisPayload,
 ): Promise<Buffer> {
-  const res = (await callHfGradioApi(config, "synthesize_speech", [JSON.stringify(payload)])) as any;
-  if (!res || !res.dataBase64) {
-    throw new Error("Invalid speech synthesis response from Hugging Face Space.");
-  }
-  return Buffer.from(res.dataBase64, "base64");
+  const res = await synthesizeSpeechWithMetaViaHf(config, payload);
+  return res.buffer;
 }
 
 export interface HfTranscriptionResult {
