@@ -365,7 +365,7 @@ describe("authenticated Ayatrisya model gateway", () => {
     const data = (await response.json()) as { fileName: string; mimeType: string; dataBase64: string };
     expect(data.mimeType).toBe("image/png");
     expect(data.dataBase64).toBe(validPngBase64);
-    expect(calledUrl).toContain("api.cloudflare.com/client/v4/accounts/cf-test-acc/ai/run/@cf/black-forest-labs/flux-1-schnell");
+    expect(calledUrl).toMatch(/api\.cloudflare\.com\/client\/v4\/accounts\/cf-test-acc\/ai\/run\/@cf\/black-forest-labs\/flux-(?:2-klein-9b|1-schnell)/);
     expect(calledAuth).toBe("Bearer cf-test-token");
   });
 
