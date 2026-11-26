@@ -5,14 +5,15 @@
 
 const PHONETIC_DICTIONARY: Record<string, string> = {
   ayatrisya: "Aaya-tree-sha",
-  bhubaneswar: "Bhooba-nesh-war",
-  odisha: "Odi-sha",
-  namaste: "Na-mas-tay",
-  dhanyavad: "Dhan-ya-vaad",
-  apana: "Aapa-na",
-  kemiti: "Kay-mee-tee",
-  achhanti: "Achh-an-tee",
-  namaskar: "Na-mas-kaar",
+  ametesx: "Ahmetex",
+  bhubaneswar: "Bhubaneswar",
+  odisha: "Odisha",
+  namaste: "Namaste",
+  dhanyavad: "Dhanyavad",
+  apana: "Apana",
+  kemiti: "Kemiti",
+  achhanti: "Achhanti",
+  namaskar: "Namaskar",
 };
 
 const ACRONYM_MAP: Record<string, string> = {
@@ -26,14 +27,17 @@ const ACRONYM_MAP: Record<string, string> = {
   https: "H T T P S",
   sdk: "S D K",
   rest: "REST",
-  json: "JAY-sawn",
+  json: "Jason",
   xml: "X M L",
   html: "H T M L",
   css: "C S S",
   pptx: "P P T X",
   pdf: "P D F",
   sha256: "S H A 256",
-  jwt: "J O T",
+  jwt: "J W T",
+  oauth: "O Auth",
+  pytorch: "Pie Torch",
+  fastapi: "Fast A P I",
 };
 
 export function normalizePhoneticsForSpeech(rawText: string): string {

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from voice.pronunciation import normalize_for_ayatrisya_tts
 from voice.voice_model import AyatrisyaVoiceTransformer, load_voice_model
 
 DEFAULT_CHECKPOINT = ROOT / "checkpoints" / "ayatrisya-voice-v1.pt"
@@ -170,12 +171,13 @@ async def synthesize_segment(req: TtsRequest) -> tuple[bytes, str, str]:
         return cached[0], cached[1], "cache"
 
     # Primary custom AyatrisyaVoiceTransformer engine (never silently bypassed when explicitly requested)
+    spoken_text = normalize_for_ayatrisya_tts(req.text, req.language) or req.text
     if req.engine in ("ayatrisya-model", "custom-model"):
         if state.model is None:
             raise HTTPException(status_code=503, detail=state.load_error or "AyatrisyaVoiceTransformer not loaded")
         wav_bytes = await asyncio.to_thread(
             state.model.synthesize_wav,
-            req.text,
+            spoken_text,
             req.voice,
             req.speed,
             req.pitch,
