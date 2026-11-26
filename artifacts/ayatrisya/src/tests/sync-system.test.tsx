@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import React from 'react';
 // @ts-ignore
 globalThis.React = React;
@@ -16,7 +17,15 @@ import {
   unwrapDekFromPeerDevice,
   wrapDekForPeerDevice,
 } from '@/lib/sync/sync-crypto';
-import { defaultSyncConfig, stripSensitiveFields } from '@/lib/sync/sync-engine';
+import {
+  applyRemoteSyncRecord,
+  collectLocalSyncRecords,
+  defaultSyncConfig,
+  parseTimestampMs,
+  resolveLocalOwnerId,
+  stripSensitiveFields,
+} from '@/lib/sync/sync-engine';
+import { repository } from '@/storage/repository';
 import { SyncProvider } from '@/lib/sync/use-sync';
 import { SyncTopBarButton } from '@/components/sync/SyncTopBarButton';
 import { SyncPanel } from '@/components/sync/SyncPanel';
@@ -138,5 +147,39 @@ describe('Ayatrisya Sync — Client E2EE, Key Recovery, Secret Scrubbing & UI', 
     const unwrappedFp = await unwrapDekFromPeerDevice('uid-sync-2', devA.publicKeyJwk, wrappedForB.iv, wrappedForB.wrappedDekBase64);
     expect(unwrappedFp).toBe(fpBefore);
     expect(RecoveryBundleError).toBeDefined();
+  });
+
+  it('resolves firebase:uid ownerId, parses ISO timestamps without NaN, and round-trips conversations & messages', async () => {
+    repository.setOwner('firebase:uid-ipad-1');
+    expect(resolveLocalOwnerId('uid-ipad-1')).toBe('firebase:uid-ipad-1');
+    expect(parseTimestampMs('2026-11-26T15:20:00.000Z')).toBeGreaterThan(0);
+
+    // Simulate iPad creating a conversation + 3 messages via repository
+    const conv = await repository.createConversation('SYNC-TEST-IPAD-001');
+    await repository.addMessage(conv.id, 'Message 1 from iPad', 'user');
+    await repository.addMessage(conv.id, 'Reply 2 from Ayatrisya', 'assistant');
+    await repository.addMessage(conv.id, 'Message 3 from iPad', 'user');
+
+    const collected = await collectLocalSyncRecords('uid-ipad-1', {
+      conversations: true,
+      memory: false,
+      artifacts: false,
+      projects: false,
+      preferences: false,
+    });
+    const convRecord = collected.find((r) => r.objectId === conv.id);
+    expect(convRecord).toBeDefined();
+    expect(Number.isFinite(convRecord!.updatedAt)).toBe(true);
+    expect((convRecord!.payload as any).messages).toHaveLength(3);
+
+    // Simulate Laptop (fresh ownerId) applying the remote record and verifying repository reads it back
+    repository.setOwner('firebase:uid-laptop-2');
+    const written = await applyRemoteSyncRecord('uid-laptop-2', 'conversations', conv.id, convRecord!.payload);
+    expect(written.messagesWritten).toBe(3);
+
+    const laptopConvs = await repository.listConversations();
+    expect(laptopConvs.some((c) => c.id === conv.id && c.title === 'SYNC-TEST-IPAD-001')).toBe(true);
+    const laptopMsgs = await repository.listMessagesPage(conv.id);
+    expect(laptopMsgs.items).toHaveLength(3);
   });
 });

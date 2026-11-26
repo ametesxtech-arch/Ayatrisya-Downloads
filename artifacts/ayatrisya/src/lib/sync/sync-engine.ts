@@ -1,5 +1,7 @@
 import { openLocalDatabase } from '@/storage/database';
+import { repository } from '@/storage/repository';
 import {
+  RecoveryBundleError,
   decryptSyncPayload,
   encryptSyncPayload,
   getOrCreateDeviceKeyPair,
@@ -160,19 +162,37 @@ interface LocalSyncRecord {
   payload: unknown;
 }
 
-async function readAllByOwner(storeName: string, uid: string): Promise<Array<Record<string, unknown>>> {
+export function resolveLocalOwnerId(uid: string): string {
+  if (repository.ownerId && repository.ownerId !== 'signed-out' && repository.ownerId !== 'guest') {
+    return repository.ownerId;
+  }
+  return uid.startsWith('firebase:') ? uid : `firebase:${uid}`;
+}
+
+export function parseTimestampMs(val: unknown, fallback = 0): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+    const num = Number(val);
+    if (Number.isFinite(num)) return num;
+  }
+  return fallback;
+}
+
+async function readAllByOwner(storeName: string, ownerId: string): Promise<Array<Record<string, unknown>>> {
   const db = await openLocalDatabase();
   const tx = db.transaction(storeName as never, 'readonly');
   const idx = tx.objectStore(storeName as never).index('ownerId');
-  const rows = (await idx.getAll(uid)) as Array<Record<string, unknown>>;
+  const rows = (await idx.getAll(ownerId)) as Array<Record<string, unknown>>;
   await tx.done;
   return rows;
 }
 
-async function putRecordByOwner(storeName: string, uid: string, record: Record<string, unknown>): Promise<void> {
+async function putRecordByOwner(storeName: string, ownerId: string, record: Record<string, unknown>): Promise<void> {
   const db = await openLocalDatabase();
   const tx = db.transaction(storeName as never, 'readwrite');
-  await tx.objectStore(storeName as never).put({ ...record, ownerId: uid });
+  await tx.objectStore(storeName as never).put({ ...record, ownerId });
   await tx.done;
 }
 
@@ -180,12 +200,13 @@ export async function collectLocalSyncRecords(
   uid: string,
   categories: Record<SyncCategory, boolean>,
 ): Promise<LocalSyncRecord[]> {
+  const ownerId = resolveLocalOwnerId(uid);
   const records: LocalSyncRecord[] = [];
 
   if (categories.conversations) {
     const [convs, msgs] = await Promise.all([
-      readAllByOwner('conversations', uid),
-      readAllByOwner('messages', uid),
+      readAllByOwner('conversations', ownerId),
+      readAllByOwner('messages', ownerId),
     ]);
     const msgsByConv = new Map<string, Array<Record<string, unknown>>>();
     for (const m of msgs) {
@@ -199,7 +220,7 @@ export async function collectLocalSyncRecords(
       records.push({
         category: 'conversations',
         objectId: cid,
-        updatedAt: Number(c.updatedAt || c.createdAt || Date.now()),
+        updatedAt: parseTimestampMs(c.updatedAt ?? c.createdAt, Date.now()),
         deleted: Boolean(c.deleted),
         payload: stripSensitiveFields({
           conversation: c,
@@ -211,8 +232,8 @@ export async function collectLocalSyncRecords(
 
   if (categories.memory) {
     const [memories, summaries] = await Promise.all([
-      readAllByOwner('aiMemories', uid),
-      readAllByOwner('aiMemorySummaries', uid),
+      readAllByOwner('aiMemories', ownerId),
+      readAllByOwner('aiMemorySummaries', ownerId),
     ]);
     for (const mem of memories) {
       const id = String(mem.id || '');
@@ -220,7 +241,7 @@ export async function collectLocalSyncRecords(
       records.push({
         category: 'memory',
         objectId: `mem:${id}`,
-        updatedAt: Number(mem.updatedAt || mem.createdAt || Date.now()),
+        updatedAt: parseTimestampMs(mem.updatedAt ?? mem.createdAt, Date.now()),
         deleted: Boolean(mem.deleted),
         payload: stripSensitiveFields({ kind: 'memory', record: mem }),
       });
@@ -231,7 +252,7 @@ export async function collectLocalSyncRecords(
       records.push({
         category: 'memory',
         objectId: `sum:${id}`,
-        updatedAt: Number(sum.updatedAt || Date.now()),
+        updatedAt: parseTimestampMs(sum.updatedAt, Date.now()),
         payload: stripSensitiveFields({ kind: 'summary', record: sum }),
       });
     }
@@ -239,8 +260,8 @@ export async function collectLocalSyncRecords(
 
   if (categories.projects) {
     const [projects, items] = await Promise.all([
-      readAllByOwner('projects', uid),
-      readAllByOwner('projectItems', uid),
+      readAllByOwner('projects', ownerId),
+      readAllByOwner('projectItems', ownerId),
     ]);
     for (const p of projects) {
       const id = String(p.id || '');
@@ -248,7 +269,7 @@ export async function collectLocalSyncRecords(
       records.push({
         category: 'projects',
         objectId: `proj:${id}`,
-        updatedAt: Number(p.updatedAt || p.createdAt || Date.now()),
+        updatedAt: parseTimestampMs(p.updatedAt ?? p.createdAt, Date.now()),
         deleted: Boolean(p.deleted),
         payload: stripSensitiveFields({ kind: 'project', record: p }),
       });
@@ -259,7 +280,7 @@ export async function collectLocalSyncRecords(
       records.push({
         category: 'projects',
         objectId: `item:${id}`,
-        updatedAt: Number(it.updatedAt || it.createdAt || Date.now()),
+        updatedAt: parseTimestampMs(it.updatedAt ?? it.createdAt, Date.now()),
         deleted: Boolean(it.deleted),
         payload: stripSensitiveFields({ kind: 'projectItem', record: it }),
       });
@@ -267,27 +288,27 @@ export async function collectLocalSyncRecords(
   }
 
   if (categories.artifacts) {
-    const attachments = await readAllByOwner('attachments', uid);
+    const attachments = await readAllByOwner('attachments', ownerId);
     for (const att of attachments) {
       const id = String(att.id || '');
       if (!id) continue;
       records.push({
         category: 'artifacts',
         objectId: `att:${id}`,
-        updatedAt: Number(att.updatedAt || att.createdAt || Date.now()),
+        updatedAt: parseTimestampMs(att.updatedAt ?? att.createdAt, Date.now()),
         payload: stripSensitiveFields({ kind: 'attachment', record: att }),
       });
     }
   }
 
   if (categories.preferences) {
-    const prefs = await readAllByOwner('preferences', uid);
+    const prefs = await readAllByOwner('preferences', ownerId);
     for (const pr of prefs) {
-      const id = String(pr.id || 'default');
+      const id = String(pr.id || 'ui');
       records.push({
         category: 'preferences',
         objectId: id,
-        updatedAt: Number(pr.updatedAt || Date.now()),
+        updatedAt: parseTimestampMs(pr.updatedAt, Date.now()),
         payload: stripSensitiveFields(pr),
       });
     }
@@ -301,51 +322,64 @@ export async function applyRemoteSyncRecord(
   category: SyncCategory,
   objectId: string,
   payload: unknown,
-): Promise<void> {
-  if (!payload || typeof payload !== 'object') return;
+): Promise<{ messagesWritten: number }> {
+  if (!payload || typeof payload !== 'object') return { messagesWritten: 0 };
+  const ownerId = resolveLocalOwnerId(uid);
   const obj = payload as Record<string, unknown>;
+  let messagesWritten = 0;
 
   if (category === 'conversations') {
     const conv = obj.conversation as Record<string, unknown> | undefined;
     const msgs = Array.isArray(obj.messages) ? (obj.messages as Array<Record<string, unknown>>) : [];
-    if (conv && conv.id) await putRecordByOwner('conversations', uid, conv);
+    if (conv && conv.id) await putRecordByOwner('conversations', ownerId, conv);
     for (const m of msgs) {
-      if (m && m.id) await putRecordByOwner('messages', uid, m);
+      if (m && m.id) {
+        await putRecordByOwner('messages', ownerId, m);
+        messagesWritten++;
+      }
     }
-    return;
+    repository.notify();
+    return { messagesWritten };
   }
 
   if (category === 'memory') {
     const rec = obj.record as Record<string, unknown> | undefined;
-    if (!rec || !rec.id) return;
+    if (!rec || !rec.id) return { messagesWritten: 0 };
     if (obj.kind === 'summary' || objectId.startsWith('sum:')) {
-      await putRecordByOwner('aiMemorySummaries', uid, rec);
+      await putRecordByOwner('aiMemorySummaries', ownerId, rec);
     } else {
-      await putRecordByOwner('aiMemories', uid, rec);
+      await putRecordByOwner('aiMemories', ownerId, rec);
     }
-    return;
+    repository.notify();
+    return { messagesWritten: 0 };
   }
 
   if (category === 'projects') {
     const rec = obj.record as Record<string, unknown> | undefined;
-    if (!rec || !rec.id) return;
+    if (!rec || !rec.id) return { messagesWritten: 0 };
     if (obj.kind === 'projectItem' || objectId.startsWith('item:')) {
-      await putRecordByOwner('projectItems', uid, rec);
+      await putRecordByOwner('projectItems', ownerId, rec);
     } else {
-      await putRecordByOwner('projects', uid, rec);
+      await putRecordByOwner('projects', ownerId, rec);
     }
-    return;
+    repository.notify();
+    return { messagesWritten: 0 };
   }
 
   if (category === 'artifacts') {
     const rec = obj.record as Record<string, unknown> | undefined;
-    if (rec && rec.id) await putRecordByOwner('attachments', uid, rec);
-    return;
+    if (rec && rec.id) {
+      await putRecordByOwner('attachments', ownerId, rec);
+      repository.notify();
+    }
+    return { messagesWritten: 0 };
   }
 
   if (category === 'preferences') {
-    await putRecordByOwner('preferences', uid, { ...obj, id: obj.id || objectId });
+    await putRecordByOwner('preferences', ownerId, { ...obj, id: obj.id || objectId });
+    repository.notify();
   }
+  return { messagesWritten: 0 };
 }
 
 export class AyatrisyaSyncClient {
@@ -601,20 +635,41 @@ export class AyatrisyaSyncClient {
     onProgress?: (progress: TransferProgress) => void;
     targetDeviceId?: string;
   }): Promise<{
+    syncOpId: string;
     status: 'success' | 'waiting_for_device' | 'failed';
     pushedCount: number;
     pulledCount: number;
     bytesTransferred: number;
+    counts: {
+      conversationsUploaded: number;
+      conversationsDownloaded: number;
+      messagesVerified: number;
+      memoriesUpdated: number;
+      projectsUpdated: number;
+      artifactsTransferred: number;
+    };
     conflicts: SyncConflict[];
     devices: SyncDevice[];
     historyEntry: SyncHistoryEntry;
     unavailableDeviceName?: string;
   }> {
     const { mode, config, onProgress, targetDeviceId } = params;
+    const syncOpId = `sync_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
     let bytesTransferred = 0;
+    const counts = {
+      conversationsUploaded: 0,
+      conversationsDownloaded: 0,
+      messagesVerified: 0,
+      memoriesUpdated: 0,
+      projectsUpdated: 0,
+      artifactsTransferred: 0,
+    };
 
-    onProgress?.({ active: true, phase: 'authenticating', bytesTransferred: 0, totalBytes: 0 });
+    onProgress?.({ active: true, syncOpId, phase: 'discovering', bytesTransferred: 0, totalBytes: 0 });
     await this.ensureEnrolled();
+    if (!hasLocalSyncKey(this.ctx.uid)) {
+      await this.claimPendingKeyTransfer().catch(() => false);
+    }
     const hb = await this.sendHeartbeat(true);
     const devices = hb.devices;
     const creds = getStoredDeviceCredentials(this.ctx.uid)!;
@@ -626,22 +681,26 @@ export class AyatrisyaSyncClient {
         const unavailableName = target?.deviceName || targetDeviceId;
         const entry: SyncHistoryEntry = {
           id: crypto.randomUUID(),
+          syncOpId,
           timestamp: Date.now(),
           mode,
           status: 'failed',
           pushedCount: 0,
           pulledCount: 0,
           bytesTransferred: 0,
+          counts,
           summary: `Waiting for ${unavailableName} (offline)`,
           error: `Target device "${unavailableName}" is offline. Pending local changes were preserved.`,
         };
         appendSyncHistory(this.ctx.uid, entry);
         await this.sendHeartbeat(false);
         return {
+          syncOpId,
           status: 'waiting_for_device',
           pushedCount: 0,
           pulledCount: 0,
           bytesTransferred: 0,
+          counts,
           conflicts: [],
           devices,
           historyEntry: entry,
@@ -654,7 +713,7 @@ export class AyatrisyaSyncClient {
       .filter(([, v]) => v)
       .map(([k]) => k);
 
-    onProgress?.({ active: true, phase: 'comparing', bytesTransferred: 0, totalBytes: 0 });
+    onProgress?.({ active: true, syncOpId, phase: 'preparing', bytesTransferred: 0, totalBytes: 0 });
     const [manifestRes, localRecords] = await Promise.all([
       this.request(`/api/sync/manifest?categories=${encodeURIComponent(enabledCategories.join(','))}`, { method: 'GET' }),
       collectLocalSyncRecords(this.ctx.uid, config.categories),
@@ -668,13 +727,34 @@ export class AyatrisyaSyncClient {
       contentHash: string;
       updatedAt: number;
       deleted: boolean;
+      encrypted?: boolean;
     }>;
 
     const remoteMap = new Map(remoteItems.map((it) => [`${it.category}:${it.objectId}`, it]));
     const localMap = new Map(localRecords.map((r) => [`${r.category}:${r.objectId}`, r]));
 
-    // Determine local -> remote pushes
+    // Ensure key availability: never silently create a mismatched random key on a second device when remote encrypted items exist
+    if (config.e2eeEnabled && !hasLocalSyncKey(this.ctx.uid) && remoteItems.some((r) => r.encrypted)) {
+      await this.sendHeartbeat(false);
+      throw new RecoveryBundleError(
+        'MISSING_KEY',
+        'Encryption key is not yet on this device. Click "Send Key" from your other online device or import your Recovery Bundle in Security.',
+      );
+    }
+
     const syncKey = config.e2eeEnabled ? await getOrCreateLocalSyncKey(this.ctx.uid) : null;
+
+    // Proactively share DEK via ECDH with any online peer device that has a publicKeyJwk
+    if (syncKey) {
+      for (const peer of devices) {
+        if (peer.deviceId !== creds.deviceId && peer.enrollmentStatus === 'active' && peer.publicKeyJwk) {
+          void this.shareKeyWithPeerDevice(peer).catch(() => false);
+        }
+      }
+    }
+
+    // Determine local -> remote pushes
+    onProgress?.({ active: true, syncOpId, phase: 'encrypting', bytesTransferred: 0, totalBytes: 0 });
     const toPush: Array<{
       category: SyncCategory;
       objectId: string;
@@ -743,7 +823,7 @@ export class AyatrisyaSyncClient {
     let pushedCount = 0;
     let conflicts: SyncConflict[] = [];
     if (toPush.length > 0) {
-      onProgress?.({ active: true, phase: 'uploading', bytesTransferred, totalBytes: estimatedTotal });
+      onProgress?.({ active: true, syncOpId, phase: 'uploading', bytesTransferred, totalBytes: estimatedTotal });
       const pushRes = await this.request('/api/sync/push', {
         method: 'POST',
         body: JSON.stringify({
@@ -757,41 +837,63 @@ export class AyatrisyaSyncClient {
         throw new Error(err.error || `Sync push failed (${pushRes.status}).`);
       }
       const pushData = await pushRes.json();
-      pushedCount = (pushData.applied || []).length;
+      const applied = (pushData.applied || []) as Array<{ category: SyncCategory }>;
+      pushedCount = applied.length;
+      for (const a of applied) {
+        if (a.category === 'conversations') counts.conversationsUploaded++;
+        else if (a.category === 'memory') counts.memoriesUpdated++;
+        else if (a.category === 'projects') counts.projectsUpdated++;
+        else if (a.category === 'artifacts') counts.artifactsTransferred++;
+      }
       conflicts = pushData.conflicts || [];
       bytesTransferred += toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0);
     }
 
     let pulledCount = 0;
     if (toPullKeys.length > 0) {
-      onProgress?.({ active: true, phase: 'downloading', bytesTransferred, totalBytes: estimatedTotal });
+      onProgress?.({ active: true, syncOpId, phase: 'downloading', bytesTransferred, totalBytes: estimatedTotal });
       const pullRes = await this.request('/api/sync/pull', {
         method: 'POST',
         body: JSON.stringify({ keys: toPullKeys }),
       });
       if (!pullRes.ok) throw new Error(`Sync pull failed (${pullRes.status}).`);
       const pullData = await pullRes.json();
-      onProgress?.({ active: true, phase: 'verifying', bytesTransferred, totalBytes: estimatedTotal });
 
+      onProgress?.({ active: true, syncOpId, phase: 'decrypting', bytesTransferred, totalBytes: estimatedTotal });
+      const decodedRecords: Array<{ rec: any; decoded: unknown }> = [];
       for (const rec of pullData.records || []) {
         let decoded = rec.payload;
         if (rec.encrypted && rec.iv && typeof decoded === 'string') {
-          const k = syncKey || (await getOrCreateLocalSyncKey(this.ctx.uid));
+          if (!syncKey) {
+            throw new RecoveryBundleError('MISSING_KEY', 'Missing decryption key for encrypted record.');
+          }
           const aad = `${this.ctx.uid}:${rec.category}:${rec.objectId}`;
           try {
-            decoded = await decryptSyncPayload(k, rec.iv, decoded, aad);
+            decoded = await decryptSyncPayload(syncKey, rec.iv, decoded, aad);
           } catch {
-            decoded = await decryptSyncPayload(k, rec.iv, decoded);
+            decoded = await decryptSyncPayload(syncKey, rec.iv, decoded);
           }
         }
         const verifiedHash = await sha256HexClient(JSON.stringify(decoded));
         if (verifiedHash !== rec.contentHash) {
           throw new Error(`Integrity check failed for ${rec.category}:${rec.objectId}`);
         }
-        await applyRemoteSyncRecord(this.ctx.uid, rec.category, rec.objectId, decoded);
+        decodedRecords.push({ rec, decoded });
+      }
+
+      onProgress?.({ active: true, syncOpId, phase: 'applying', bytesTransferred, totalBytes: estimatedTotal });
+      for (const { rec, decoded } of decodedRecords) {
+        const written = await applyRemoteSyncRecord(this.ctx.uid, rec.category, rec.objectId, decoded);
+        counts.messagesVerified += written.messagesWritten;
+        if (rec.category === 'conversations') counts.conversationsDownloaded++;
+        else if (rec.category === 'memory') counts.memoriesUpdated++;
+        else if (rec.category === 'projects') counts.projectsUpdated++;
+        else if (rec.category === 'artifacts') counts.artifactsTransferred++;
         bytesTransferred += JSON.stringify(decoded).length;
         pulledCount++;
       }
+
+      onProgress?.({ active: true, syncOpId, phase: 'verifying', bytesTransferred, totalBytes: estimatedTotal });
     }
 
     // Also pull any open conflicts
@@ -802,28 +904,40 @@ export class AyatrisyaSyncClient {
     }
 
     const doneHb = await this.sendHeartbeat(false);
-    onProgress?.({ active: false, phase: 'idle', bytesTransferred, totalBytes: bytesTransferred });
+    onProgress?.({ active: false, syncOpId, phase: 'completed', bytesTransferred, totalBytes: bytesTransferred });
+
+    const parts: string[] = [];
+    if (counts.conversationsUploaded) parts.push(`${counts.conversationsUploaded} conv uploaded`);
+    if (counts.conversationsDownloaded) parts.push(`${counts.conversationsDownloaded} conv downloaded`);
+    if (counts.messagesVerified) parts.push(`${counts.messagesVerified} msg verified`);
+    if (counts.memoriesUpdated) parts.push(`${counts.memoriesUpdated} memory updated`);
+    if (counts.projectsUpdated) parts.push(`${counts.projectsUpdated} project updated`);
+    if (counts.artifactsTransferred) parts.push(`${counts.artifactsTransferred} file transferred`);
+    if (parts.length === 0) parts.push('Up to date (0 changes)');
 
     const entry: SyncHistoryEntry = {
       id: crypto.randomUUID(),
+      syncOpId,
       timestamp: Date.now(),
       mode,
       status: conflicts.length > 0 ? 'partial' : 'success',
       pushedCount,
       pulledCount,
       bytesTransferred,
-      summary: `Pushed ${pushedCount}, pulled ${pulledCount}${conflicts.length ? `, ${conflicts.length} conflict(s)` : ''}`,
+      counts,
+      summary: `${parts.join(', ')}${conflicts.length ? ` · ${conflicts.length} conflict(s)` : ''}`,
     };
     appendSyncHistory(this.ctx.uid, entry);
 
-    // Ensure current device timestamp updates locally
     saveStoredDeviceCredentials(this.ctx.uid, creds);
 
     return {
+      syncOpId,
       status: 'success',
       pushedCount,
       pulledCount,
       bytesTransferred,
+      counts,
       conflicts,
       devices: doneHb.devices,
       historyEntry: entry,
