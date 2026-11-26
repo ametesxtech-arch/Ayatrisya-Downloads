@@ -35,6 +35,7 @@ import type { MessageAttachment, ProviderMetadata } from '@/ai/types';
 import { MotionText } from '@/components/MotionText';
 import { CanvasProvider, useCanvas } from '@/components/canvas/CanvasContext';
 import { CanvasPanel } from '@/components/canvas/CanvasPanel';
+import { openCanvasWithAuth, getCanvasAppUrl } from '@/lib/canvasHandoff';
 import { VoiceInputButton, MessageTtsButton, SpeechToSpeechModal, LiquidOrbAgent, type LiquidOrbState } from '@/components/voice';
 import { parseScheduleRequest } from '@/lib/scheduled-tasks/schedule-parser';
 import { hasModelConsent, grantModelConsent } from '@/lib/model-consent';
@@ -508,8 +509,8 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           window.open('/workspace/canvas', '_blank');
 
           // Append an inline interactive launcher block into chat
-          if (!finalOut.includes('/workspace/canvas')) {
-            finalOut += `\n\n---\n🚀 **Canvas IDE Active:** Opened \`${canvasFilename}\` in Canvas. [Open Fullscreen Canvas IDE](/workspace/canvas)`;
+          if (!finalOut.includes('ayatrisya-canvas.web.app')) {
+            finalOut += `\n\n---\n🚀 **Canvas IDE Active:** Opened \`${canvasFilename}\` in Canvas. [Open Fullscreen Canvas IDE](${getCanvasAppUrl()})`;
           }
         }
       }
@@ -806,10 +807,10 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
             <Button
               variant="quiet"
               onClick={() => {
-                window.open('/workspace/canvas', '_blank');
+                openCanvasWithAuth();
               }}
               data-testid="button-toggle-canvas"
-              title="Open full-screen Canvas IDE in a dedicated workspace tab"
+              title="Open deployed Ayatrisya Canvas IDE"
               className="hidden sm:inline-flex whitespace-nowrap text-xs h-7 px-2"
             >
               <Code2 size={13} className="text-violet-300" />
@@ -846,7 +847,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
               <ActionMenu
                 label="Conversation actions"
                 items={[
-                  { label: 'Open Canvas IDE', onSelect: () => window.open('/workspace/canvas', '_blank') },
+                  { label: 'Open Canvas IDE', onSelect: () => openCanvasWithAuth() },
                   ...(list.length > 0 ? [{ label: 'Copy entire chat', onSelect: copyEntireConversation }] : []),
                   ...(id && !guest ? [
                     { label: 'Rename conversation', onSelect: () => setRenaming(conv.data?.title ?? '') },
