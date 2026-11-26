@@ -35,6 +35,8 @@ export interface VoiceGatewayMetrics {
 }
 
 const DEFAULT_WORKER_URL = (process.env.AYATRISYA_VOICE_WORKER_URL || "http://127.0.0.1:8001").replace(/\/+$/, "");
+const AMETESX_VOICE_ENGINE_URL = (process.env.AMETESX_VOICE_ENGINE_URL || "http://127.0.0.1:8001").replace(/\/+$/, "");
+const AMETESX_VOICE_API_KEY = process.env.AMETESX_VOICE_API_KEY || "amx_ayatrisya_secret_991";
 const PROFILES_STORE_PATH =
   process.env.AYATRISYA_VOICE_PROFILES_PATH ||
   path.resolve(process.cwd(), ".ayatrisya-voice-profiles.json");
@@ -98,6 +100,22 @@ export async function checkVoiceWorkerHealth(): Promise<{
   workerUrl: string;
   capabilities: Record<string, unknown> | null;
 }> {
+  // Check D:\vocal models (Ametesx Voice Engine) first
+  try {
+    const amxRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/models`, {
+      headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
+      signal: AbortSignal.timeout(1500),
+    });
+    if (amxRes.ok) {
+      const capabilities = (await amxRes.json()) as Record<string, unknown>;
+      metricsState.lastWorkerStatus = "ready";
+      metricsState.lastWorkerCheckAt = Date.now();
+      return { workerReachable: true, workerUrl: AMETESX_VOICE_ENGINE_URL, capabilities };
+    }
+  } catch {
+    // Fall through to AyatrisyaVoiceTransformer worker check
+  }
+
   try {
     const res = await fetch(`${DEFAULT_WORKER_URL}/capabilities`, {
       signal: AbortSignal.timeout(1500),
@@ -183,6 +201,63 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
   const normalizedText =
     req.phoneticPreprocess !== false ? normalizePhoneticsForSpeech(req.text) : req.text.trim();
   const engine = req.engine || "auto";
+
+  // 1. Try D:\vocal models (Ametesx Voice Engine) when running & engine !== "ayatrisya-model"
+  if (engine !== "ayatrisya-model") {
+    const profileMap: Record<string, string> = {
+      "ayatrisya-neural": "owner_male_v1",
+      "ayatrisya-professional": "owner_male_v1",
+      "ayatrisya-expressive": "owner_male_expressive_v1",
+      owner_male_v1: "owner_male_v1",
+      owner_male_expressive_v1: "owner_male_expressive_v1",
+      ametesx_system_assistant_v1: "ametesx_system_assistant_v1",
+    };
+    const amxProfile = profileMap[resolvedVoice] || "owner_male_v1";
+    const styleMap: Record<string, string> = {
+      balanced: "normal",
+      warm: "friendly",
+      professional: "professional",
+      expressive: "excited",
+      calm: "calm",
+    };
+    const amxStyle = styleMap[resolvedStyle] || "normal";
+    const amxLang = (resolvedLanguage || "en").split("-")[0].toLowerCase();
+
+    try {
+      const amxRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/tts/generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": AMETESX_VOICE_API_KEY,
+        },
+        body: JSON.stringify({
+          text: normalizedText,
+          voice_profile_id: amxProfile,
+          language: ["en", "hi", "or"].includes(amxLang) ? amxLang : "en",
+          style: amxStyle,
+          output_format: "wav",
+          speed: resolvedSpeed,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (amxRes.ok) {
+        const buf = Buffer.from(await amxRes.arrayBuffer());
+        const ttfaMs = Math.round((performance.now() - t0) * 100) / 100;
+        metricsState.workerHits += 1;
+        metricsState.lastWorkerStatus = "ready";
+        recordTtfa(ttfaMs);
+        return {
+          buffer: buf,
+          mimeType: amxRes.headers.get("content-type") || "audio/wav",
+          engine: `ametesx-${amxRes.headers.get("x-provider") || "neural"}`,
+          ttfaMs,
+        };
+      }
+    } catch {
+      // Fall through to AyatrisyaVoiceTransformer worker or local fallback
+    }
+  }
 
   try {
     const workerRes = await fetch(`${DEFAULT_WORKER_URL}/v1/tts`, {
@@ -356,6 +431,41 @@ export async function transcribeWithGateway(
   mimeType = "audio/wav",
   language?: string,
 ): Promise<{ ok: true; text: string; engine: string } | { ok: false; status: number; error: string }> {
+  // Check D:\vocal models (Ametesx Voice Engine) STT capability first
+  try {
+    const modelsRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/models`, {
+      headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
+      signal: AbortSignal.timeout(1500),
+    });
+    if (modelsRes.ok) {
+      const meta = (await modelsRes.json()) as any;
+      const sttProvider = meta?.models?.stt?.provider;
+      if (sttProvider && sttProvider !== "mock") {
+        const raw = Buffer.from(audioBase64.replace(/^data:[^;]+;base64,/, ""), "base64");
+        const form = new FormData();
+        form.append("audio_file", new Blob([raw], { type: mimeType }), "audio.wav");
+        if (language) form.append("language", language);
+        const sttRes = await fetch(`${AMETESX_VOICE_ENGINE_URL}/v1/stt/transcribe`, {
+          method: "POST",
+          headers: { "X-API-Key": AMETESX_VOICE_API_KEY },
+          body: form,
+          signal: AbortSignal.timeout(20000),
+        });
+        const sttData = (await sttRes.json().catch(() => ({}))) as any;
+        if (sttRes.ok && typeof sttData?.transcript === "string" && sttData.transcript.trim()) {
+          return { ok: true, text: sttData.transcript, engine: `ametesx-${sttProvider}` };
+        }
+      }
+      return {
+        ok: false,
+        status: 503,
+        error: "Server STT is not configured with a live ASR model (currently mock-only). Use browser live speech recognition.",
+      };
+    }
+  } catch {
+    // Fall through to AyatrisyaVoiceTransformer worker
+  }
+
   try {
     const res = await fetch(`${DEFAULT_WORKER_URL}/v1/stt`, {
       method: "POST",
