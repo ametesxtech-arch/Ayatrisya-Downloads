@@ -40,7 +40,7 @@ describe("Primary Model Authority & Strict Gemini Fallback Policy", () => {
     });
 
     expect(res.provider).toBe("huggingface");
-    expect(res.model).toBe("Qwen/Qwen2.5-Coder-1.5B-Instruct");
+    expect(res.model).toBe("Qwen/Qwen2.5-72B-Instruct");
     expect(res.telemetry.actualProvider).toBe("huggingface");
     expect(res.telemetry.attemptOrder).not.toContain("gemini");
   });
@@ -159,5 +159,38 @@ describe("Primary Model Authority & Strict Gemini Fallback Policy", () => {
         allowFallback: true,
       }),
     ).rejects.toThrow(/400|Invalid request/i);
+  });
+
+  it("D & Space-404-fallthrough: maps v2-best to V2 model profile and falls through from 404 Space to HF Router", async () => {
+    vi.stubEnv("HF_SPACE_URL", "https://dead-space.hf.space");
+    vi.stubEnv("HF_TOKEN", "hf_test_primary");
+
+    let seenModel = "";
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("dead-space.hf.space")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (url.includes("router.huggingface.co")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        seenModel = body.model;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "V2 Best HF response" } }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await orchestrator.generateChat({
+      messages: [{ role: "user", content: "Reason deeply" }],
+      model: "v2-best",
+      mode: "Normal",
+      stream: false,
+    });
+    expect(res.provider).toBe("huggingface");
+    expect(res.publicModelLabel).toBe("Ayatrisya V2 Best");
+    expect(seenModel).toContain("72B");
   });
 });

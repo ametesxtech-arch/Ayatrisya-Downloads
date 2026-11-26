@@ -16,10 +16,19 @@ import type { ChatGenerationRequest, StreamChunkHandler } from "./types";
 export class HfChatProvider {
   static readonly DEFAULT_MODEL_ID = "Qwen/Qwen2.5-Coder-1.5B-Instruct";
   static readonly FALLBACK_MODEL_ID = "Qwen/Qwen2.5-0.5B-Instruct";
+  static readonly V2_MODEL_ID = process.env.HF_V2_MODEL_ID?.trim() || "Qwen/Qwen2.5-72B-Instruct";
+  static readonly V2_FALLBACK_MODEL_ID = "Qwen/Qwen2.5-Coder-32B-Instruct";
   private timeoutMs: number;
 
   constructor(timeoutMs = 90_000) {
     this.timeoutMs = timeoutMs;
+  }
+
+  getCandidateModels(requestedModel?: "v1-fast" | "v2-best"): string[] {
+    if (requestedModel === "v2-best") {
+      return [HfChatProvider.V2_MODEL_ID, HfChatProvider.V2_FALLBACK_MODEL_ID, HfChatProvider.DEFAULT_MODEL_ID];
+    }
+    return [HfChatProvider.DEFAULT_MODEL_ID, HfChatProvider.FALLBACK_MODEL_ID];
   }
 
   getSpaceUrl(): string | null {
@@ -144,41 +153,48 @@ export class HfChatProvider {
         statusCode = direct.status || 200;
       } else {
         // 2. Gradio SSE (/gradio_api/call/predict)
-        const serialized = JSON.stringify(payload);
-        const gradioRes = (await callHfGradioApi(hfConfig, "predict", [serialized])) as {
-          text?: string;
-          error?: string;
+        try {
+          const serialized = JSON.stringify(payload);
+          const gradioRes = (await callHfGradioApi(hfConfig, "predict", [serialized])) as {
+            text?: string;
+            error?: string;
+          };
+          if (gradioRes?.text) {
+            responseText = gradioRes.text;
+            statusCode = 200;
+          }
+        } catch {}
+      }
+
+      if (responseText) {
+        if (streamHandler && request.stream) {
+          const tokens = responseText.split(/(?<=\s+)/);
+          for (const tok of tokens) {
+            streamHandler.onToken(tok);
+          }
+        }
+
+        return {
+          text: responseText,
+          model: this.getCandidateModels(request.model)[0],
+          statusCode,
         };
-        if (gradioRes?.text) {
-          responseText = gradioRes.text;
-          statusCode = 200;
-        } else {
-          throw Object.assign(
-            new Error(gradioRes?.error || direct.error || "Hugging Face Space returned invalid response payload."),
-            { statusCode: direct.status || 502 },
-          );
-        }
       }
 
-      if (streamHandler && request.stream) {
-        // Stream tokens in words to client
-        const tokens = responseText.split(/(?<=\s+)/);
-        for (const tok of tokens) {
-          streamHandler.onToken(tok);
-        }
+      // If HF Space failed/404 and no serverless token is available, fail cleanly
+      if (!token) {
+        throw Object.assign(
+          new Error(direct.error || "Hugging Face Space returned invalid response payload."),
+          { statusCode: direct.status || 502 },
+        );
       }
-
-      return {
-        text: responseText,
-        model: HfChatProvider.DEFAULT_MODEL_ID,
-        statusCode,
-      };
+      // Otherwise fall through to Path B (HF Serverless Inference Router)
     }
 
     // -------------------------------------------------------------
     // Path B: Hugging Face Serverless Inference Router
     // -------------------------------------------------------------
-    const modelsToTry = [HfChatProvider.DEFAULT_MODEL_ID, HfChatProvider.FALLBACK_MODEL_ID];
+    const modelsToTry = this.getCandidateModels(request.model);
     let lastError = "";
     let lastStatus = 503;
 

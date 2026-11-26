@@ -1048,6 +1048,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                     <div className="chat-message-body">
                       <div className="chat-message-label flex items-center gap-2">
                         <span>Ayatrisya</span>
+                        <span className="text-[11px] font-normal text-slate-400">Ayatrisya is thinking...</span>
                         <span className="text-[10px] text-teal-400 font-medium">
                           {ACTIVITY_STATE_LABELS[activityMachine.snapshot.state] || 'Thinking'}
                         </span>
@@ -1115,19 +1116,15 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
             {contextTelemetry && (
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500" data-testid="chat-context-telemetry">
                 <span>
-                  Model: <strong className="text-slate-300">{activeProviderMeta?.model || prefs.model}</strong>
-                  {activeProviderMeta && (
-                    <>
-                      {' · '}
-                      <span
-                        className={activeProviderMeta.fallbackUsed ? 'text-amber-300' : 'text-teal-300'}
-                        title={activeProviderMeta.fallbackReason || undefined}
-                        data-testid="chat-provider-identity"
-                      >
-                        {activeProviderMeta.provider}
-                        {activeProviderMeta.fallbackUsed ? ' (fallback)' : ''}
-                      </span>
-                    </>
+                  Model:{' '}
+                  <strong className="text-slate-300" data-testid="chat-provider-identity">
+                    {prefs.model === 'v2-best' ? 'Ayatrisya V2 Best' : 'Ayatrisya V1 Fast'}
+                  </strong>
+                  {prefs.workspaceMode === 'developer' && activeProviderMeta && (
+                    <span className="ml-1.5 text-slate-500" title={activeProviderMeta.fallbackReason || undefined}>
+                      [Dev: {activeProviderMeta.provider} · {activeProviderMeta.model}
+                      {activeProviderMeta.fallbackUsed ? ' (fallback)' : ''}]
+                    </span>
                   )}
                   {' · '}Context:{' '}
                   <strong className="text-slate-300">

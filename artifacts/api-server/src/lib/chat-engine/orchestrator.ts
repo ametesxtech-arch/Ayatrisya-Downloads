@@ -24,6 +24,12 @@ import type {
   ProviderAttemptRecord,
 } from "./types";
 
+export const RECENT_CHAT_TELEMETRY: ChatRequestTelemetry[] = [];
+
+export function getRecentChatTelemetry(limit = 50): ChatRequestTelemetry[] {
+  return RECENT_CHAT_TELEMETRY.slice(-limit).reverse();
+}
+
 export class ChatProviderOrchestrator {
   private ayatrisyaModel: AyatrisyaChatModel;
   private hfProvider: HfChatProvider;
@@ -176,11 +182,38 @@ export class ChatProviderOrchestrator {
         continue;
       }
 
-      try {
-        const result = await stageDef.execute(
-          onToken ? { onToken } : undefined,
-        );
+      let attemptResult: { text: string; model: string; statusCode: number } | null = null;
+      let lastStageErr: any = null;
+      let retryCount = 0;
+      let ttftMs: number | undefined;
+      const wrappedOnToken = onToken
+        ? (tok: string) => {
+            if (ttftMs === undefined) ttftMs = Date.now() - startTime;
+            onToken(tok);
+          }
+        : undefined;
 
+      for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+        try {
+          attemptResult = await stageDef.execute(
+            wrappedOnToken ? { onToken: wrappedOnToken } : undefined,
+          );
+          break;
+        } catch (err: any) {
+          lastStageErr = err;
+          const statusCode = err?.statusCode || (err?.status ? Number(err.status) : 503);
+          const isTransient = !err?.partialText && (statusCode === 502 || statusCode === 503 || statusCode === 504 || /timeout|reset|econn|network/i.test(String(err?.message || "")));
+          if (attemptIdx === 0 && !diag && isTransient && this.isRecoverableFallbackError(err, statusCode)) {
+            retryCount++;
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (attemptResult) {
+        const result = attemptResult;
         const stageDuration = Date.now() - stageStart;
         attempts.push({
           stage: stageDef.stage,
@@ -205,21 +238,29 @@ export class ChatProviderOrchestrator {
           fallbackUsed,
           fallbackTrigger: fallbackUsed ? fallbackTrigger : undefined,
           latencyMs: totalLatency,
+          ttftMs,
+          retryCount,
           outcome: "success",
           diagnosticMode: diag,
         };
+        RECENT_CHAT_TELEMETRY.push(telemetry);
+        if (RECENT_CHAT_TELEMETRY.length > 100) RECENT_CHAT_TELEMETRY.shift();
 
         return {
           text: result.text,
           provider: stageDef.providerName,
           model: result.model,
+          publicModelLabel: request.model === "v2-best" ? "Ayatrisya V2 Best" : "Ayatrisya V1 Fast",
           stage: stageDef.stage,
           fallbackUsed,
           fallbackTrigger: fallbackUsed ? fallbackTrigger : undefined,
           latencyMs: totalLatency,
           telemetry,
         };
-      } catch (err: any) {
+      }
+
+      {
+        const err = lastStageErr;
         const stageDuration = Date.now() - stageStart;
         const sanitizedErr = this.sanitizeError(err);
         const statusCode = err?.statusCode || (err?.status ? Number(err.status) : 503);
@@ -249,9 +290,12 @@ export class ChatProviderOrchestrator {
             fallbackUsed: false,
             fallbackTrigger,
             latencyMs: totalLatency,
+            retryCount,
             outcome: "all_failed",
             diagnosticMode: diag,
           };
+          RECENT_CHAT_TELEMETRY.push(telemetry);
+          if (RECENT_CHAT_TELEMETRY.length > 100) RECENT_CHAT_TELEMETRY.shift();
           throw Object.assign(new Error(sanitizedErr), {
             statusCode,
             partialText: err?.partialText,

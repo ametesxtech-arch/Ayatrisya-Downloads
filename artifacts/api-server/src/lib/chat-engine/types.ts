@@ -78,6 +78,8 @@ export interface ChatRequestTelemetry {
   fallbackUsed: boolean;
   fallbackTrigger?: string;
   latencyMs: number;
+  ttftMs?: number;
+  retryCount?: number;
   outcome: "success" | "all_failed" | "refused";
   diagnosticMode?: DiagnosticPreference;
 }
@@ -86,6 +88,7 @@ export interface ChatGenerationResult {
   text: string;
   provider: ChatProviderName;
   model: string;
+  publicModelLabel?: string;
   stage: 1 | 2 | 3 | 4;
   fallbackUsed: boolean;
   fallbackTrigger?: string;
