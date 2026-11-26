@@ -201,12 +201,14 @@ export function openCanvasWithAuth(targetPath?: string): Window | null {
     }
   }
 
-  // Open in new tab (window.opener preserved for postMessage handshake)
+  // Open in new tab (window.opener preserved for postMessage handshake); fall back to same-tab navigation if popup is blocked
   const opened = window.open(targetUrl.toString(), '_blank');
   if (opened) {
     activeCanvasWindows.add(opened);
+    return opened;
   }
-  return opened;
+  window.location.assign(targetUrl.toString());
+  return null;
 }
 
 export function broadcastSignOutToCanvas(): void {
