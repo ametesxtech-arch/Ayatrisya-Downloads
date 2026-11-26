@@ -9,6 +9,11 @@ import {
   loadSyncHistory,
   saveSyncConfig,
 } from './sync-engine';
+import {
+  getOrCreateDeviceKeyPair,
+  getSyncKeyFingerprint,
+  hasLocalSyncKey,
+} from './sync-crypto';
 import type {
   SyncCategory,
   SyncConfig,
@@ -40,6 +45,9 @@ interface SyncContextValue {
   renameDevice: (deviceId: string, name: string) => Promise<void>;
   revokeDevice: (deviceId: string, remove?: boolean) => Promise<void>;
   resolveConflict: (conflictId: string, resolution: 'keep_local' | 'keep_remote' | 'keep_both') => Promise<void>;
+  shareKeyWithDevice: (device: SyncDevice) => Promise<boolean>;
+  keyFingerprint: string | null;
+  deviceKeyFingerprint: string | null;
   refreshDevices: () => Promise<void>;
   markPendingChange: () => void;
 }
@@ -78,6 +86,8 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const [history, setHistory] = useState<SyncHistoryEntry[]>(() =>
     uid ? loadSyncHistory(uid) : [],
   );
+  const [keyFingerprint, setKeyFingerprint] = useState<string | null>(null);
+  const [deviceKeyFingerprint, setDeviceKeyFingerprint] = useState<string | null>(null);
 
   const clientRef = useRef<AyatrisyaSyncClient | null>(null);
   const syncingRef = useRef(false);
@@ -107,7 +117,16 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       await client.ensureEnrolled();
-      const hb = await client.sendHeartbeat(syncingRef.current);
+      if (!hasLocalSyncKey(uid)) {
+        await client.claimPendingKeyTransfer().catch(() => false);
+      }
+      const [hb, fp, kp] = await Promise.all([
+        client.sendHeartbeat(syncingRef.current),
+        getSyncKeyFingerprint(uid),
+        getOrCreateDeviceKeyPair(uid),
+      ]);
+      setKeyFingerprint(fp);
+      setDeviceKeyFingerprint(kp.fingerprint);
       setDevices(hb.devices);
       if (!syncingRef.current) {
         setStatus((prev) => (prev === 'offline' ? (pendingCount > 0 ? 'pending' : 'synced') : prev));
@@ -280,6 +299,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const shareKeyWithDevice = useCallback(async (device: SyncDevice) => {
+    if (!clientRef.current) return false;
+    return clientRef.current.shareKeyWithPeerDevice(device);
+  }, []);
+
   const markPendingChange = useCallback(() => {
     setPendingCount((c) => c + 1);
     setStatus((prev) => (prev === 'offline' || prev === 'syncing' ? prev : 'pending'));
@@ -309,6 +333,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     renameDevice,
     revokeDevice,
     resolveConflict,
+    shareKeyWithDevice,
+    keyFingerprint,
+    deviceKeyFingerprint,
     refreshDevices,
     markPendingChange,
   };

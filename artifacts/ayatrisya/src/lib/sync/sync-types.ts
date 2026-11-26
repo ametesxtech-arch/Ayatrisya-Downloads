@@ -37,6 +37,8 @@ export interface SyncDevice {
   online: boolean;
   syncAvailable: boolean;
   syncInProgress: boolean;
+  publicKeyJwk?: JsonWebKey;
+  publicKeyFingerprint?: string;
 }
 
 export interface SyncConflict {

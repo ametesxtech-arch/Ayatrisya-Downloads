@@ -33,6 +33,8 @@ export interface SyncDeviceRecord {
   lastSyncAt?: number;
   syncInProgress: boolean;
   deviceTokenHash: string;
+  publicKeyJwk?: Record<string, unknown>;
+  publicKeyFingerprint?: string;
 }
 
 export interface PublicDeviceView {
@@ -48,6 +50,18 @@ export interface PublicDeviceView {
   online: boolean;
   syncAvailable: boolean;
   syncInProgress: boolean;
+  publicKeyJwk?: Record<string, unknown>;
+  publicKeyFingerprint?: string;
+}
+
+export interface EncryptedKeyTransferEnvelope {
+  uid: string;
+  targetDeviceId: string;
+  senderDeviceId: string;
+  senderPublicKeyJwk: Record<string, unknown>;
+  iv: string;
+  wrappedDekBase64: string;
+  createdAt: number;
 }
 
 export interface SyncObjectRecord {
@@ -121,6 +135,7 @@ interface SyncStoreSchema {
   blobs: Record<string, StoredBlobRecord>; // `${uid}:${contentHash}`
   uploads: Record<string, ChunkedBlobSession>; // uploadId
   conflicts: Record<string, SyncConflictRecord>; // conflictId
+  keyTransfers: Record<string, EncryptedKeyTransferEnvelope>; // `${uid}:${targetDeviceId}`
   usedNonces: Record<string, number>; // `${uid}:${nonce}` -> expiresAt
   auditLogs: SyncAuditEvent[];
 }
@@ -209,6 +224,7 @@ export class SyncStore {
     blobs: {},
     uploads: {},
     conflicts: {},
+    keyTransfers: {},
     usedNonces: {},
     auditLogs: [],
   };
@@ -237,6 +253,7 @@ export class SyncStore {
             blobs: parsed.blobs || {},
             uploads: parsed.uploads || {},
             conflicts: parsed.conflicts || {},
+            keyTransfers: parsed.keyTransfers || {},
             usedNonces: parsed.usedNonces || {},
             auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           };
@@ -274,11 +291,14 @@ export class SyncStore {
     deviceType: DeviceType;
     os: string;
     syncPermissions?: Partial<Record<SyncCategory, boolean>>;
+    publicKeyJwk?: Record<string, unknown>;
   }): { device: PublicDeviceView; deviceToken: string } {
     const key = `${params.uid}:${params.deviceId}`;
     const now = Date.now();
     const deviceToken = crypto.randomBytes(32).toString("hex");
     const existing = this.data.devices[key];
+    const pubJwk = params.publicKeyJwk || existing?.publicKeyJwk;
+    const pubFp = pubJwk ? sha256Hex(JSON.stringify(pubJwk)).slice(0, 16) : existing?.publicKeyFingerprint;
 
     const record: SyncDeviceRecord = {
       deviceId: params.deviceId,
@@ -297,6 +317,8 @@ export class SyncStore {
       lastSyncAt: existing?.lastSyncAt,
       syncInProgress: false,
       deviceTokenHash: sha256Hex(deviceToken),
+      publicKeyJwk: pubJwk,
+      publicKeyFingerprint: pubFp,
     };
 
     this.data.devices[key] = record;
@@ -683,6 +705,30 @@ export class SyncStore {
     return this.data.blobs[`${uid}:${contentHash}`] || null;
   }
 
+  storeKeyTransfer(envelope: EncryptedKeyTransferEnvelope): boolean {
+    const target = this.data.devices[`${envelope.uid}:${envelope.targetDeviceId}`];
+    if (!target || target.enrollmentStatus !== "active") return false;
+    this.data.keyTransfers[`${envelope.uid}:${envelope.targetDeviceId}`] = envelope;
+    this.logAudit(
+      envelope.uid,
+      envelope.senderDeviceId,
+      "key_transfer_sent",
+      `Sent encrypted DEK envelope to device ${envelope.targetDeviceId}`,
+    );
+    this.persist();
+    return true;
+  }
+
+  consumeKeyTransfer(uid: string, deviceId: string): EncryptedKeyTransferEnvelope | null {
+    const key = `${uid}:${deviceId}`;
+    const env = this.data.keyTransfers[key];
+    if (!env) return null;
+    delete this.data.keyTransfers[key];
+    this.logAudit(uid, deviceId, "key_transfer_claimed", `Claimed encrypted DEK envelope`);
+    this.persist();
+    return env;
+  }
+
   getAuditLogs(uid: string): SyncAuditEvent[] {
     return this.data.auditLogs.filter((e) => e.uid === uid).slice(-50).reverse();
   }
@@ -702,6 +748,8 @@ export class SyncStore {
       online,
       syncAvailable: online && d.enrollmentStatus === "active",
       syncInProgress: online && d.syncInProgress,
+      publicKeyJwk: d.publicKeyJwk,
+      publicKeyFingerprint: d.publicKeyFingerprint,
     };
   }
 }

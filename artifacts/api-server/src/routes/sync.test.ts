@@ -447,4 +447,83 @@ describe("Ayatrisya Sync — Multi-Device Synchronization, Security & Conflict T
     expect(restartedStore.listDevices("user-alpha")).toHaveLength(2);
     expect(restartedStore.listDevices("user-alpha").find((d) => d.deviceId === devA.device.deviceId)?.enrollmentStatus).toBe("revoked");
   });
+
+  it("3-Device Sync, ECDH Key Transfer Inbox, and 2,000-Message Performance Measurement", async () => {
+    const devA = await enroll("token-user-a", "device_laptop_01", "Laptop A", "Windows");
+    const devB = await enroll("token-user-a", "device_phone_02", "Phone B", "Android");
+    const devC = await enroll("token-user-a", "device_tablet_03", "Tablet C", "iPadOS");
+
+    // Key transfer envelope from Laptop A to Tablet C (ciphertext only; server never sees plaintext DEK)
+    const ktRes = await fetch(`${origin}/api/sync/keys/transfer`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-user-a",
+        "x-ayatrisya-device-id": devA.device.deviceId,
+        "x-ayatrisya-device-token": devA.deviceToken,
+      },
+      body: JSON.stringify({
+        targetDeviceId: devC.device.deviceId,
+        senderPublicKeyJwk: { kty: "EC", crv: "P-256", x: "abc", y: "def" },
+        iv: "iv123",
+        wrappedDekBase64: "wrappedCiphertext",
+      }),
+    });
+    expect(ktRes.status).toBe(200);
+
+    const pendingRes = await fetch(`${origin}/api/sync/keys/pending`, {
+      headers: {
+        Authorization: "Bearer token-user-a",
+        "x-ayatrisya-device-id": devC.device.deviceId,
+        "x-ayatrisya-device-token": devC.deviceToken,
+      },
+    });
+    const pendingData = (await pendingRes.json()) as any;
+    expect(pendingData.envelope?.wrappedDekBase64).toBe("wrappedCiphertext");
+
+    // Push 2,000 messages and measure real elapsed time
+    const messages = Array.from({ length: 2000 }, (_, i) => ({
+      id: `msg-${i}`,
+      createdAt: 10_000 + i,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `Benchmark message ${i} across multi-device sync.`,
+    }));
+    const largeConv = { conversation: { id: "conv-2k", title: "2K Benchmark", updatedAt: 99_999 }, messages };
+    const t0 = performance.now();
+    const pushRes = await fetch(`${origin}/api/sync/push`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-user-a",
+        "x-ayatrisya-device-id": devA.device.deviceId,
+        "x-ayatrisya-device-token": devA.deviceToken,
+      },
+      body: JSON.stringify({
+        nonce: "n-2k",
+        timestampMs: Date.now(),
+        changes: [
+          {
+            category: "conversations",
+            objectId: "conv-2k",
+            baseVersion: 0,
+            updatedAt: 99_999,
+            contentHash: sha256Hex(JSON.stringify(largeConv)),
+            encrypted: false,
+            payload: largeConv,
+          },
+        ],
+      }),
+    });
+    expect(pushRes.status).toBe(200);
+    const manifestRes = await fetch(`${origin}/api/sync/manifest`, {
+      headers: {
+        Authorization: "Bearer token-user-a",
+        "x-ayatrisya-device-id": devB.device.deviceId,
+        "x-ayatrisya-device-token": devB.deviceToken,
+      },
+    });
+    expect(manifestRes.status).toBe(200);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(5000);
+  });
 });

@@ -49,7 +49,7 @@ export function createSyncRouter(store: SyncStore = defaultSyncStore): IRouter {
     const uid = await requireAuthenticatedAccount(req, res);
     if (!uid) return;
 
-    const { deviceId, deviceName, deviceType, os, syncPermissions } = req.body || {};
+    const { deviceId, deviceName, deviceType, os, syncPermissions, publicKeyJwk } = req.body || {};
     if (typeof deviceId !== "string" || !/^[a-zA-Z0-9_-]{6,128}$/.test(deviceId)) {
       res.status(400).json({ error: "Valid deviceId (6-128 alphanumeric/hyphen/underscore chars) is required." });
       return;
@@ -65,6 +65,7 @@ export function createSyncRouter(store: SyncStore = defaultSyncStore): IRouter {
       deviceType: resolvedType,
       os: typeof os === "string" ? os : "Web Browser",
       syncPermissions: syncPermissions && typeof syncPermissions === "object" ? syncPermissions : undefined,
+      publicKeyJwk: publicKeyJwk && typeof publicKeyJwk === "object" ? publicKeyJwk : undefined,
     });
 
     res.status(200).json(result);
@@ -288,6 +289,47 @@ export function createSyncRouter(store: SyncStore = defaultSyncStore): IRouter {
       return;
     }
     res.status(200).json(blob);
+  });
+
+  router.post("/sync/keys/transfer", async (req, res) => {
+    const uid = await requireAuthenticatedAccount(req, res);
+    if (!uid) return;
+    const senderDeviceId = requireEnrolledDevice(store, uid, req, res);
+    if (!senderDeviceId) return;
+
+    const { targetDeviceId, senderPublicKeyJwk, iv, wrappedDekBase64 } = req.body || {};
+    if (
+      typeof targetDeviceId !== "string" ||
+      !senderPublicKeyJwk ||
+      typeof iv !== "string" ||
+      typeof wrappedDekBase64 !== "string"
+    ) {
+      res.status(400).json({ error: "Invalid encrypted key transfer envelope." });
+      return;
+    }
+    const ok = store.storeKeyTransfer({
+      uid,
+      targetDeviceId,
+      senderDeviceId,
+      senderPublicKeyJwk,
+      iv,
+      wrappedDekBase64,
+      createdAt: Date.now(),
+    });
+    if (!ok) {
+      res.status(404).json({ error: "Target device not found or revoked." });
+      return;
+    }
+    res.status(200).json({ ok: true });
+  });
+
+  router.get("/sync/keys/pending", async (req, res) => {
+    const uid = await requireAuthenticatedAccount(req, res);
+    if (!uid) return;
+    const deviceId = requireEnrolledDevice(store, uid, req, res);
+    if (!deviceId) return;
+    const envelope = store.consumeKeyTransfer(uid, deviceId);
+    res.status(200).json({ envelope });
   });
 
   router.get("/sync/audit", async (req, res) => {

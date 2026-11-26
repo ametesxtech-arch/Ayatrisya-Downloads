@@ -4,16 +4,23 @@ globalThis.React = React;
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  RecoveryBundleError,
   decryptSyncPayload,
   encryptSyncPayload,
   exportWrappedSyncKey,
+  getLocalSyncKeyOrThrow,
+  getOrCreateDeviceKeyPair,
   getOrCreateLocalSyncKey,
+  getSyncKeyFingerprint,
   importWrappedSyncKey,
+  unwrapDekFromPeerDevice,
+  wrapDekForPeerDevice,
 } from '@/lib/sync/sync-crypto';
 import { defaultSyncConfig, stripSensitiveFields } from '@/lib/sync/sync-engine';
 import { SyncProvider } from '@/lib/sync/use-sync';
 import { SyncTopBarButton } from '@/components/sync/SyncTopBarButton';
 import { SyncPanel } from '@/components/sync/SyncPanel';
+import { SyncManual } from '@/components/sync/SyncManual';
 
 const store = new Map<string, string>();
 vi.stubGlobal('localStorage', {
@@ -76,14 +83,60 @@ describe('Ayatrisya Sync — Client E2EE, Key Recovery, Secret Scrubbing & UI', 
     expect(scrubbed.nested.model).toBe('ayatrisya');
   });
 
-  it('renders the compact Top-Bar Sync control', () => {
+  it('renders the compact Top-Bar Sync control and 23-chapter SyncManual', () => {
     const html = renderToStaticMarkup(
       <SyncProvider>
         <SyncTopBarButton />
         <SyncPanel />
+        <SyncManual />
       </SyncProvider>,
     );
     expect(html).toContain('button-topbar-sync');
     expect(html).toContain('Synced');
+    expect(html).toContain('Ayatrisya Sync Manual (23 Chapters)');
+  });
+
+  it('distinguishes invalid passphrase, corrupted bundle, unsupported version, missing key, and ECDH key transfer', async () => {
+    // Missing key
+    await expect(getLocalSyncKeyOrThrow('uid-sync-1')).rejects.toMatchObject({ code: 'MISSING_KEY' });
+
+    const dek = await getOrCreateLocalSyncKey('uid-sync-1');
+    const fpBefore = await getSyncKeyFingerprint('uid-sync-1');
+    const aad = 'uid-sync-1:conversations:conv-1';
+    const enc = await encryptSyncPayload(dek, { secret: 'hello' }, aad);
+
+    // AAD mismatch fails decryption
+    await expect(decryptSyncPayload(dek, enc.iv, enc.ciphertext, 'other-uid:conversations:conv-1')).rejects.toThrow();
+
+    const bundle = await exportWrappedSyncKey('uid-sync-1', 'StrongRecoveryPass123!');
+
+    // Corrupted JSON
+    await expect(importWrappedSyncKey('uid-sync-1', '{bad-json', 'StrongRecoveryPass123!')).rejects.toMatchObject({
+      code: 'CORRUPTED_BUNDLE',
+    });
+
+    // Unsupported version
+    const unsupported = JSON.stringify({ ...JSON.parse(bundle), v: 99 });
+    await expect(importWrappedSyncKey('uid-sync-1', unsupported, 'StrongRecoveryPass123!')).rejects.toMatchObject({
+      code: 'UNSUPPORTED_VERSION',
+    });
+
+    // Invalid passphrase
+    await expect(importWrappedSyncKey('uid-sync-1', bundle, 'WrongPassphrase!')).rejects.toMatchObject({
+      code: 'INVALID_PASSPHRASE',
+    });
+
+    // Successful restore verifies exact fingerprint
+    store.clear();
+    const restored = await importWrappedSyncKey('uid-sync-1', bundle, 'StrongRecoveryPass123!');
+    expect(restored.fingerprint).toBe(fpBefore);
+
+    // Per-device ECDH P-256 key wrap/unwrap
+    const devA = await getOrCreateDeviceKeyPair('uid-sync-1');
+    const devB = await getOrCreateDeviceKeyPair('uid-sync-2');
+    const wrappedForB = await wrapDekForPeerDevice(dek, devA.privateKey, devB.publicKeyJwk);
+    const unwrappedFp = await unwrapDekFromPeerDevice('uid-sync-2', devA.publicKeyJwk, wrappedForB.iv, wrappedForB.wrappedDekBase64);
+    expect(unwrappedFp).toBe(fpBefore);
+    expect(RecoveryBundleError).toBeDefined();
   });
 });

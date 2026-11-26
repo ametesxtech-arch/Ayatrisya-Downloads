@@ -2,8 +2,12 @@ import { openLocalDatabase } from '@/storage/database';
 import {
   decryptSyncPayload,
   encryptSyncPayload,
+  getOrCreateDeviceKeyPair,
   getOrCreateLocalSyncKey,
+  hasLocalSyncKey,
   sha256HexClient,
+  unwrapDekFromPeerDevice,
+  wrapDekForPeerDevice,
 } from './sync-crypto';
 import type {
   DeviceType,
@@ -378,6 +382,7 @@ export class AyatrisyaSyncClient {
     const existing = getStoredDeviceCredentials(this.ctx.uid);
     const profile = detectDeviceProfile();
     const deviceId = existing?.deviceId || `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const kp = await getOrCreateDeviceKeyPair(this.ctx.uid);
 
     const res = await this.request(
       '/api/sync/devices/enroll',
@@ -388,6 +393,7 @@ export class AyatrisyaSyncClient {
           deviceName: customName || existing?.deviceName || profile.deviceName,
           deviceType: existing?.deviceType || profile.deviceType,
           os: existing?.os || profile.os,
+          publicKeyJwk: kp.publicKeyJwk,
         }),
       },
       false,
@@ -541,6 +547,33 @@ export class AyatrisyaSyncClient {
     return { contentHash, deduplicated: false, uploadId };
   }
 
+  async shareKeyWithPeerDevice(targetDevice: SyncDevice): Promise<boolean> {
+    if (!targetDevice.publicKeyJwk || !hasLocalSyncKey(this.ctx.uid)) return false;
+    const dek = await getOrCreateLocalSyncKey(this.ctx.uid);
+    const { publicKeyJwk, privateKey } = await getOrCreateDeviceKeyPair(this.ctx.uid);
+    const wrapped = await wrapDekForPeerDevice(dek, privateKey, targetDevice.publicKeyJwk);
+    const res = await this.request('/api/sync/keys/transfer', {
+      method: 'POST',
+      body: JSON.stringify({
+        targetDeviceId: targetDevice.deviceId,
+        senderPublicKeyJwk: publicKeyJwk,
+        iv: wrapped.iv,
+        wrappedDekBase64: wrapped.wrappedDekBase64,
+      }),
+    });
+    return res.ok;
+  }
+
+  async claimPendingKeyTransfer(): Promise<boolean> {
+    const res = await this.request('/api/sync/keys/pending', { method: 'GET' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    const env = data.envelope;
+    if (!env) return false;
+    await unwrapDekFromPeerDevice(this.ctx.uid, env.senderPublicKeyJwk, env.iv, env.wrappedDekBase64);
+    return true;
+  }
+
   async resolveConflict(
     conflictId: string,
     resolution: 'keep_local' | 'keep_remote' | 'keep_both',
@@ -662,7 +695,8 @@ export class AyatrisyaSyncClient {
         continue; // Unchanged
       }
       if (syncKey) {
-        const enc = await encryptSyncPayload(syncKey, local.payload);
+        const aad = `${this.ctx.uid}:${local.category}:${local.objectId}`;
+        const enc = await encryptSyncPayload(syncKey, local.payload, aad);
         toPush.push({
           category: local.category,
           objectId: local.objectId,
@@ -743,7 +777,12 @@ export class AyatrisyaSyncClient {
         let decoded = rec.payload;
         if (rec.encrypted && rec.iv && typeof decoded === 'string') {
           const k = syncKey || (await getOrCreateLocalSyncKey(this.ctx.uid));
-          decoded = await decryptSyncPayload(k, rec.iv, decoded);
+          const aad = `${this.ctx.uid}:${rec.category}:${rec.objectId}`;
+          try {
+            decoded = await decryptSyncPayload(k, rec.iv, decoded, aad);
+          } catch {
+            decoded = await decryptSyncPayload(k, rec.iv, decoded);
+          }
         }
         const verifiedHash = await sha256HexClient(JSON.stringify(decoded));
         if (verifiedHash !== rec.contentHash) {
