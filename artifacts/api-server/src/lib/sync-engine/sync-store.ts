@@ -170,6 +170,17 @@ function defaultPermissions(): Record<SyncCategory, boolean> {
   };
 }
 
+function parseTsMs(val: unknown, fallback = 0): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+    const num = Number(val);
+    if (Number.isFinite(num)) return num;
+  }
+  return fallback;
+}
+
 /**
  * Deterministic merge for append-only conversation payloads.
  */
@@ -188,7 +199,7 @@ function mergeConversationPayloads(remotePayload: unknown, localPayload: unknown
     return {
       ...remoteObj,
       ...localObj,
-      updatedAt: Math.max(Number(remoteObj.updatedAt || 0), Number(localObj.updatedAt || 0)),
+      updatedAt: Math.max(parseTsMs(remoteObj.updatedAt), parseTsMs(localObj.updatedAt)),
     };
   }
   const byId = new Map<string, Record<string, unknown>>();
@@ -196,14 +207,14 @@ function mergeConversationPayloads(remotePayload: unknown, localPayload: unknown
     if (msg && typeof msg === "object" && typeof (msg as Record<string, unknown>).id === "string") {
       const m = msg as Record<string, unknown>;
       const prev = byId.get(m.id as string);
-      if (!prev || Number(m.updatedAt || m.createdAt || 0) >= Number(prev.updatedAt || prev.createdAt || 0)) {
+      if (!prev || parseTsMs(m.updatedAt ?? m.createdAt) >= parseTsMs(prev.updatedAt ?? prev.createdAt)) {
         byId.set(m.id as string, m);
       }
     }
   }
   const mergedMessages = Array.from(byId.values()).sort((a, b) => {
-    const ta = Number(a.createdAt || 0);
-    const tb = Number(b.createdAt || 0);
+    const ta = parseTsMs(a.createdAt);
+    const tb = parseTsMs(b.createdAt);
     if (ta !== tb) return ta - tb;
     return String(a.id).localeCompare(String(b.id));
   });
@@ -211,7 +222,7 @@ function mergeConversationPayloads(remotePayload: unknown, localPayload: unknown
     ...remoteObj,
     ...localObj,
     messages: mergedMessages,
-    updatedAt: Math.max(Number(remoteObj.updatedAt || 0), Number(localObj.updatedAt || 0)),
+    updatedAt: Math.max(parseTsMs(remoteObj.updatedAt), parseTsMs(localObj.updatedAt)),
   };
 }
 

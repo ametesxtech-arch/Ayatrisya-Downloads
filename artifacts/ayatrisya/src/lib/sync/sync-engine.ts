@@ -13,17 +13,22 @@ import {
 } from './sync-crypto';
 import type {
   DeviceType,
+  InitialSyncState,
   SyncCategory,
+  SyncCheckpoint,
   SyncConfig,
   SyncConflict,
   SyncDevice,
   SyncHistoryEntry,
+  SyncMode,
+  SyncOperationCounts,
   TransferProgress,
 } from './sync-types';
 
 const CONFIG_KEY_PREFIX = 'ayatrisya:sync:config:';
 const DEVICE_KEY_PREFIX = 'ayatrisya:sync:device:';
 const HISTORY_KEY_PREFIX = 'ayatrisya:sync:history:';
+const CHECKPOINT_KEY_PREFIX = 'ayatrisya:sync:checkpoint:';
 const CHUNK_SIZE_BYTES = 256 * 1024; // 256 KB chunks
 
 const SECRET_KEY_RE = /(api[_-]?key|secret|password|passwd|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
@@ -162,6 +167,49 @@ interface LocalSyncRecord {
   payload: unknown;
 }
 
+export function loadSyncCheckpoint(uid: string): SyncCheckpoint {
+  try {
+    const raw = localStorage.getItem(`${CHECKPOINT_KEY_PREFIX}${uid}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          uid,
+          backfillCompleted: Boolean(parsed.backfillCompleted),
+          lastBackfillAt: typeof parsed.lastBackfillAt === 'number' ? parsed.lastBackfillAt : undefined,
+          lastIncrementalSyncAt: typeof parsed.lastIncrementalSyncAt === 'number' ? parsed.lastIncrementalSyncAt : undefined,
+          pushedObjectKeys: Array.isArray(parsed.pushedObjectKeys) ? parsed.pushedObjectKeys : [],
+          pulledObjectKeys: Array.isArray(parsed.pulledObjectKeys) ? parsed.pulledObjectKeys : [],
+          uploadedBlobHashes: parsed.uploadedBlobHashes && typeof parsed.uploadedBlobHashes === 'object' ? parsed.uploadedBlobHashes : {},
+          verifiedBlobHashes: Array.isArray(parsed.verifiedBlobHashes) ? parsed.verifiedBlobHashes : [],
+          legacyMigrationFailures: Array.isArray(parsed.legacyMigrationFailures) ? parsed.legacyMigrationFailures : [],
+        };
+      }
+    }
+  } catch {}
+  return {
+    uid,
+    backfillCompleted: false,
+    pushedObjectKeys: [],
+    pulledObjectKeys: [],
+    uploadedBlobHashes: {},
+    verifiedBlobHashes: [],
+    legacyMigrationFailures: [],
+  };
+}
+
+export function saveSyncCheckpoint(uid: string, cp: SyncCheckpoint): void {
+  try {
+    localStorage.setItem(`${CHECKPOINT_KEY_PREFIX}${uid}`, JSON.stringify(cp));
+  } catch {}
+}
+
+export function clearSyncCheckpoint(uid: string): void {
+  try {
+    localStorage.removeItem(`${CHECKPOINT_KEY_PREFIX}${uid}`);
+  } catch {}
+}
+
 export function resolveLocalOwnerId(uid: string): string {
   if (repository.ownerId && repository.ownerId !== 'signed-out' && repository.ownerId !== 'guest') {
     return repository.ownerId;
@@ -180,8 +228,50 @@ export function parseTimestampMs(val: unknown, fallback = 0): number {
   return fallback;
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function readBlobBytes(blobLike: unknown): Promise<Uint8Array | null> {
+  if (!blobLike) return null;
+  if (blobLike instanceof Uint8Array) return blobLike;
+  if (blobLike instanceof ArrayBuffer) return new Uint8Array(blobLike);
+  if (typeof (blobLike as Blob).arrayBuffer === 'function') {
+    return new Uint8Array(await (blobLike as Blob).arrayBuffer());
+  }
+  if (typeof (blobLike as { data?: unknown }).data !== 'undefined') {
+    return readBlobBytes((blobLike as { data?: unknown }).data);
+  }
+  return null;
+}
+
+function getCandidateOwnerIds(uid: string): string[] {
+  const active = resolveLocalOwnerId(uid);
+  const raw = uid.replace(/^firebase:/, '');
+  return Array.from(new Set([active, `firebase:${raw}`, raw, 'guest', 'local', 'default', 'anonymous']));
+}
+
 async function readAllByOwner(storeName: string, ownerId: string): Promise<Array<Record<string, unknown>>> {
   const db = await openLocalDatabase();
+  if (!db.objectStoreNames.contains(storeName)) return [];
   const tx = db.transaction(storeName as never, 'readonly');
   const idx = tx.objectStore(storeName as never).index('ownerId');
   const rows = (await idx.getAll(ownerId)) as Array<Record<string, unknown>>;
@@ -189,32 +279,163 @@ async function readAllByOwner(storeName: string, ownerId: string): Promise<Array
   return rows;
 }
 
+async function readAllHistoricalRows(
+  storeName: string,
+  uid: string,
+): Promise<Array<Record<string, unknown>>> {
+  const db = await openLocalDatabase();
+  if (!db.objectStoreNames.contains(storeName)) return [];
+  const candidateOwners = new Set(getCandidateOwnerIds(uid));
+  const tx = db.transaction(storeName as never, 'readonly');
+  const allRows = (await tx.objectStore(storeName as never).getAll()) as Array<Record<string, unknown>>;
+  await tx.done;
+
+  const activeOwner = resolveLocalOwnerId(uid);
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const row of allRows) {
+    if (!row || typeof row !== 'object') continue;
+    const rowOwner = typeof row.ownerId === 'string' ? row.ownerId : '';
+    // Include records belonging to this account, legacy pre-auth owners, or missing ownerId
+    if (rowOwner && !candidateOwners.has(rowOwner)) continue;
+    const id = String(row.id || '');
+    const key = id || JSON.stringify(row).slice(0, 64);
+    const prev = byId.get(key);
+    if (!prev || rowOwner === activeOwner || parseTimestampMs(row.updatedAt ?? row.createdAt) > parseTimestampMs(prev.updatedAt ?? prev.createdAt)) {
+      byId.set(key, row);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 async function putRecordByOwner(storeName: string, ownerId: string, record: Record<string, unknown>): Promise<void> {
   const db = await openLocalDatabase();
+  if (!db.objectStoreNames.contains(storeName)) return;
   const tx = db.transaction(storeName as never, 'readwrite');
   await tx.objectStore(storeName as never).put({ ...record, ownerId });
   await tx.done;
 }
 
-export async function collectLocalSyncRecords(
+export function migrateLegacyRecord(
+  storeName: string,
+  raw: Record<string, unknown>,
+  targetOwnerId: string,
+): { record: Record<string, unknown>; migrated: boolean; failure?: string } {
+  try {
+    let migrated = false;
+    const rec: Record<string, unknown> = { ...raw };
+
+    if (!rec.ownerId || rec.ownerId !== targetOwnerId) {
+      rec.ownerId = targetOwnerId;
+      migrated = true;
+    }
+
+    if (!rec.id || typeof rec.id !== 'string') {
+      const basis = `${storeName}:${String(rec.title || rec.name || rec.content || rec.createdAt || '')}`;
+      let h = 0;
+      for (let i = 0; i < basis.length; i++) h = ((h << 5) - h + basis.charCodeAt(i)) | 0;
+      rec.id = `legacy_${storeName}_${Math.abs(h).toString(36)}`;
+      migrated = true;
+    }
+
+    // Preserve original timestamps; convert numeric timestamps to ISO strings if needed
+    if (typeof rec.createdAt === 'number') {
+      rec.createdAt = new Date(rec.createdAt).toISOString();
+      migrated = true;
+    } else if (!rec.createdAt) {
+      rec.createdAt = typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date(0).toISOString();
+      migrated = true;
+    }
+    if (typeof rec.updatedAt === 'number') {
+      rec.updatedAt = new Date(rec.updatedAt).toISOString();
+      migrated = true;
+    } else if (!rec.updatedAt) {
+      rec.updatedAt = rec.createdAt;
+      migrated = true;
+    }
+
+    if (storeName === 'conversations') {
+      if (rec.pinned === undefined) { rec.pinned = false; migrated = true; }
+      if (rec.archived === undefined) { rec.archived = false; migrated = true; }
+      if (!rec.title) { rec.title = 'Untitled conversation'; migrated = true; }
+    } else if (storeName === 'messages') {
+      if (rec.content === undefined && typeof rec.text === 'string') { rec.content = rec.text; migrated = true; }
+      if (!rec.role && typeof rec.sender === 'string') {
+        rec.role = rec.sender === 'ai' || rec.sender === 'bot' ? 'assistant' : 'user';
+        migrated = true;
+      }
+      if (!Array.isArray(rec.attachmentIds)) {
+        rec.attachmentIds = Array.isArray(rec.attachments) ? rec.attachments : [];
+        migrated = true;
+      }
+    } else if (storeName === 'aiMemories') {
+      if (rec.content === undefined && (typeof rec.text === 'string' || typeof rec.fact === 'string')) {
+        rec.content = rec.text ?? rec.fact;
+        migrated = true;
+      }
+      if (!rec.category) { rec.category = 'general'; migrated = true; }
+    } else if (storeName === 'projects') {
+      if (!rec.title && typeof rec.name === 'string') { rec.title = rec.name; migrated = true; }
+      if (!Array.isArray(rec.tags)) { rec.tags = []; migrated = true; }
+      if (rec.pinned === undefined) { rec.pinned = false; migrated = true; }
+      if (rec.archived === undefined) { rec.archived = false; migrated = true; }
+    }
+
+    return { record: rec, migrated };
+  } catch (err) {
+    return {
+      record: raw,
+      migrated: false,
+      failure: err instanceof Error ? err.message : 'Legacy migration failed',
+    };
+  }
+}
+
+export interface HistoricalDiscoveryResult {
+  records: LocalSyncRecord[];
+  blobBytesByAttachmentId: Map<string, { bytes: Uint8Array; mimeType: string; fileName: string }>;
+  historicalDiscovered: number;
+  recordsMigrated: number;
+  excludedBySettings: number;
+  migrationFailures: Array<{ store: string; id: string; reason: string }>;
+}
+
+export async function discoverHistoricalLocalRecords(
   uid: string,
   categories: Record<SyncCategory, boolean>,
-): Promise<LocalSyncRecord[]> {
+): Promise<HistoricalDiscoveryResult> {
   const ownerId = resolveLocalOwnerId(uid);
   const records: LocalSyncRecord[] = [];
+  const blobBytesByAttachmentId = new Map<string, { bytes: Uint8Array; mimeType: string; fileName: string }>();
+  const migrationFailures: Array<{ store: string; id: string; reason: string }> = [];
+  let historicalDiscovered = 0;
+  let recordsMigrated = 0;
+  let excludedBySettings = 0;
 
+  const trackMigrate = (store: string, row: Record<string, unknown>): Record<string, unknown> => {
+    const res = migrateLegacyRecord(store, row, ownerId);
+    if (res.migrated) recordsMigrated++;
+    if (res.failure) {
+      migrationFailures.push({ store, id: String(row.id || 'unknown'), reason: res.failure });
+    }
+    return res.record;
+  };
+
+  // 1. Conversations & Messages
+  const [rawConvs, rawMsgs] = await Promise.all([
+    readAllHistoricalRows('conversations', uid),
+    readAllHistoricalRows('messages', uid),
+  ]);
+  historicalDiscovered += rawConvs.length;
   if (categories.conversations) {
-    const [convs, msgs] = await Promise.all([
-      readAllByOwner('conversations', ownerId),
-      readAllByOwner('messages', ownerId),
-    ]);
     const msgsByConv = new Map<string, Array<Record<string, unknown>>>();
-    for (const m of msgs) {
+    for (const rawM of rawMsgs) {
+      const m = trackMigrate('messages', rawM);
       const cid = String(m.conversationId || '');
       if (!msgsByConv.has(cid)) msgsByConv.set(cid, []);
       msgsByConv.get(cid)!.push(m);
     }
-    for (const c of convs) {
+    for (const rawC of rawConvs) {
+      const c = trackMigrate('conversations', rawC);
       const cid = String(c.id || '');
       if (!cid) continue;
       records.push({
@@ -228,14 +449,19 @@ export async function collectLocalSyncRecords(
         }),
       });
     }
+  } else {
+    excludedBySettings += rawConvs.length;
   }
 
+  // 2. AI Memory & Summaries
+  const [rawMemories, rawSummaries] = await Promise.all([
+    readAllHistoricalRows('aiMemories', uid),
+    readAllHistoricalRows('aiMemorySummaries', uid),
+  ]);
+  historicalDiscovered += rawMemories.length + rawSummaries.length;
   if (categories.memory) {
-    const [memories, summaries] = await Promise.all([
-      readAllByOwner('aiMemories', ownerId),
-      readAllByOwner('aiMemorySummaries', ownerId),
-    ]);
-    for (const mem of memories) {
+    for (const rawMem of rawMemories) {
+      const mem = trackMigrate('aiMemories', rawMem);
       const id = String(mem.id || '');
       if (!id) continue;
       records.push({
@@ -246,7 +472,8 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields({ kind: 'memory', record: mem }),
       });
     }
-    for (const sum of summaries) {
+    for (const rawSum of rawSummaries) {
+      const sum = trackMigrate('aiMemorySummaries', rawSum);
       const id = String(sum.id || '');
       if (!id) continue;
       records.push({
@@ -256,14 +483,21 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields({ kind: 'summary', record: sum }),
       });
     }
+  } else {
+    excludedBySettings += rawMemories.length + rawSummaries.length;
   }
 
+  // 3. Projects, Project Items, Knowledge Bases & Canvas Projects
+  const [rawProjects, rawItems, rawKbs, rawKbDocs] = await Promise.all([
+    readAllHistoricalRows('projects', uid),
+    readAllHistoricalRows('projectItems', uid),
+    readAllHistoricalRows('knowledgeBases', uid),
+    readAllHistoricalRows('knowledgeDocuments', uid),
+  ]);
+  historicalDiscovered += rawProjects.length + rawItems.length + rawKbs.length + rawKbDocs.length;
   if (categories.projects) {
-    const [projects, items] = await Promise.all([
-      readAllByOwner('projects', ownerId),
-      readAllByOwner('projectItems', ownerId),
-    ]);
-    for (const p of projects) {
+    for (const rawP of rawProjects) {
+      const p = trackMigrate('projects', rawP);
       const id = String(p.id || '');
       if (!id) continue;
       records.push({
@@ -274,7 +508,8 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields({ kind: 'project', record: p }),
       });
     }
-    for (const it of items) {
+    for (const rawIt of rawItems) {
+      const it = trackMigrate('projectItems', rawIt);
       const id = String(it.id || '');
       if (!id) continue;
       records.push({
@@ -285,13 +520,56 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields({ kind: 'projectItem', record: it }),
       });
     }
+    for (const rawKb of rawKbs) {
+      const kb = trackMigrate('knowledgeBases', rawKb);
+      const id = String(kb.id || '');
+      if (!id) continue;
+      records.push({
+        category: 'projects',
+        objectId: `kb:${id}`,
+        updatedAt: parseTimestampMs(kb.updatedAt ?? kb.createdAt, Date.now()),
+        payload: stripSensitiveFields({ kind: 'knowledgeBase', record: kb }),
+      });
+    }
+    for (const rawDoc of rawKbDocs) {
+      const doc = trackMigrate('knowledgeDocuments', rawDoc);
+      const id = String(doc.id || '');
+      if (!id) continue;
+      records.push({
+        category: 'projects',
+        objectId: `kbdoc:${id}`,
+        updatedAt: parseTimestampMs(doc.updatedAt ?? doc.createdAt, Date.now()),
+        payload: stripSensitiveFields({ kind: 'knowledgeDocument', record: doc }),
+      });
+    }
+  } else {
+    excludedBySettings += rawProjects.length + rawItems.length + rawKbs.length + rawKbDocs.length;
   }
 
+  // 4. Attachments & Actual Binary Blobs
+  const [rawAttachments, rawBlobs] = await Promise.all([
+    readAllHistoricalRows('attachments', uid),
+    readAllHistoricalRows('blobs', uid),
+  ]);
+  const blobMap = new Map<string, Record<string, unknown>>();
+  for (const b of rawBlobs) {
+    if (b.id) blobMap.set(String(b.id), b);
+  }
+  historicalDiscovered += rawAttachments.length;
   if (categories.artifacts) {
-    const attachments = await readAllByOwner('attachments', ownerId);
-    for (const att of attachments) {
+    for (const rawAtt of rawAttachments) {
+      const att = trackMigrate('attachments', rawAtt);
       const id = String(att.id || '');
       if (!id) continue;
+      const blobRow = blobMap.get(id);
+      const bytes = blobRow ? await readBlobBytes(blobRow.data ?? blobRow) : null;
+      if (bytes && bytes.length > 0) {
+        blobBytesByAttachmentId.set(id, {
+          bytes,
+          mimeType: String(att.mimeType || 'application/octet-stream'),
+          fileName: String(att.name || id),
+        });
+      }
       records.push({
         category: 'artifacts',
         objectId: `att:${id}`,
@@ -299,11 +577,19 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields({ kind: 'attachment', record: att }),
       });
     }
+  } else {
+    excludedBySettings += rawAttachments.length;
   }
 
+  // 5. Preferences & Profiles
+  const [rawPrefs, rawProfiles] = await Promise.all([
+    readAllHistoricalRows('preferences', uid),
+    readAllHistoricalRows('profiles', uid),
+  ]);
+  historicalDiscovered += rawPrefs.length + rawProfiles.length;
   if (categories.preferences) {
-    const prefs = await readAllByOwner('preferences', ownerId);
-    for (const pr of prefs) {
+    for (const rawPr of rawPrefs) {
+      const pr = trackMigrate('preferences', rawPr);
       const id = String(pr.id || 'ui');
       records.push({
         category: 'preferences',
@@ -312,9 +598,36 @@ export async function collectLocalSyncRecords(
         payload: stripSensitiveFields(pr),
       });
     }
+    for (const rawProf of rawProfiles) {
+      const prof = trackMigrate('profiles', rawProf);
+      const id = String(prof.id || 'profile');
+      records.push({
+        category: 'preferences',
+        objectId: `profile:${id}`,
+        updatedAt: parseTimestampMs(prof.updatedAt ?? prof.createdAt, Date.now()),
+        payload: stripSensitiveFields({ kind: 'profile', record: prof }),
+      });
+    }
+  } else {
+    excludedBySettings += rawPrefs.length + rawProfiles.length;
   }
 
-  return records;
+  return {
+    records,
+    blobBytesByAttachmentId,
+    historicalDiscovered,
+    recordsMigrated,
+    excludedBySettings,
+    migrationFailures,
+  };
+}
+
+export async function collectLocalSyncRecords(
+  uid: string,
+  categories: Record<SyncCategory, boolean>,
+): Promise<LocalSyncRecord[]> {
+  const discovery = await discoverHistoricalLocalRecords(uid, categories);
+  return discovery.records;
 }
 
 export async function applyRemoteSyncRecord(
@@ -322,48 +635,63 @@ export async function applyRemoteSyncRecord(
   category: SyncCategory,
   objectId: string,
   payload: unknown,
-): Promise<{ messagesWritten: number }> {
-  if (!payload || typeof payload !== 'object') return { messagesWritten: 0 };
+): Promise<{ messagesWritten: number; migrated: number }> {
+  if (!payload || typeof payload !== 'object') return { messagesWritten: 0, migrated: 0 };
   const ownerId = resolveLocalOwnerId(uid);
   const obj = payload as Record<string, unknown>;
   let messagesWritten = 0;
+  let migrated = 0;
 
   if (category === 'conversations') {
-    const conv = obj.conversation as Record<string, unknown> | undefined;
+    const rawConv = obj.conversation as Record<string, unknown> | undefined;
     const msgs = Array.isArray(obj.messages) ? (obj.messages as Array<Record<string, unknown>>) : [];
-    if (conv && conv.id) await putRecordByOwner('conversations', ownerId, conv);
-    for (const m of msgs) {
-      if (m && m.id) {
-        await putRecordByOwner('messages', ownerId, m);
+    if (rawConv && rawConv.id) {
+      const mConv = migrateLegacyRecord('conversations', rawConv, ownerId);
+      if (mConv.migrated) migrated++;
+      await putRecordByOwner('conversations', ownerId, mConv.record);
+    }
+    for (const rawM of msgs) {
+      if (rawM && rawM.id) {
+        const mMsg = migrateLegacyRecord('messages', rawM, ownerId);
+        if (mMsg.migrated) migrated++;
+        await putRecordByOwner('messages', ownerId, mMsg.record);
         messagesWritten++;
       }
     }
     repository.notify();
-    return { messagesWritten };
+    return { messagesWritten, migrated };
   }
 
   if (category === 'memory') {
     const rec = obj.record as Record<string, unknown> | undefined;
-    if (!rec || !rec.id) return { messagesWritten: 0 };
+    if (!rec || !rec.id) return { messagesWritten: 0, migrated: 0 };
     if (obj.kind === 'summary' || objectId.startsWith('sum:')) {
       await putRecordByOwner('aiMemorySummaries', ownerId, rec);
     } else {
-      await putRecordByOwner('aiMemories', ownerId, rec);
+      const mMem = migrateLegacyRecord('aiMemories', rec, ownerId);
+      if (mMem.migrated) migrated++;
+      await putRecordByOwner('aiMemories', ownerId, mMem.record);
     }
     repository.notify();
-    return { messagesWritten: 0 };
+    return { messagesWritten: 0, migrated };
   }
 
   if (category === 'projects') {
     const rec = obj.record as Record<string, unknown> | undefined;
-    if (!rec || !rec.id) return { messagesWritten: 0 };
+    if (!rec || !rec.id) return { messagesWritten: 0, migrated: 0 };
     if (obj.kind === 'projectItem' || objectId.startsWith('item:')) {
       await putRecordByOwner('projectItems', ownerId, rec);
+    } else if (obj.kind === 'knowledgeBase' || objectId.startsWith('kb:')) {
+      await putRecordByOwner('knowledgeBases', ownerId, rec);
+    } else if (obj.kind === 'knowledgeDocument' || objectId.startsWith('kbdoc:')) {
+      await putRecordByOwner('knowledgeDocuments', ownerId, rec);
     } else {
-      await putRecordByOwner('projects', ownerId, rec);
+      const mProj = migrateLegacyRecord('projects', rec, ownerId);
+      if (mProj.migrated) migrated++;
+      await putRecordByOwner('projects', ownerId, mProj.record);
     }
     repository.notify();
-    return { messagesWritten: 0 };
+    return { messagesWritten: 0, migrated };
   }
 
   if (category === 'artifacts') {
@@ -372,14 +700,19 @@ export async function applyRemoteSyncRecord(
       await putRecordByOwner('attachments', ownerId, rec);
       repository.notify();
     }
-    return { messagesWritten: 0 };
+    return { messagesWritten: 0, migrated: 0 };
   }
 
   if (category === 'preferences') {
-    await putRecordByOwner('preferences', ownerId, { ...obj, id: obj.id || objectId });
+    if (obj.kind === 'profile' || objectId.startsWith('profile:')) {
+      const rec = (obj.record as Record<string, unknown>) || obj;
+      await putRecordByOwner('profiles', ownerId, rec);
+    } else {
+      await putRecordByOwner('preferences', ownerId, { ...obj, id: obj.id || objectId });
+    }
     repository.notify();
   }
-  return { messagesWritten: 0 };
+  return { messagesWritten: 0, migrated: 0 };
 }
 
 export class AyatrisyaSyncClient {
@@ -634,29 +967,38 @@ export class AyatrisyaSyncClient {
     config: SyncConfig;
     onProgress?: (progress: TransferProgress) => void;
     targetDeviceId?: string;
+    forceFullBackfill?: boolean;
   }): Promise<{
     syncOpId: string;
-    status: 'success' | 'waiting_for_device' | 'failed';
+    syncMode: SyncMode;
+    state: InitialSyncState;
+    status: 'success' | 'partial' | 'waiting_for_device' | 'failed';
     pushedCount: number;
     pulledCount: number;
     bytesTransferred: number;
-    counts: {
-      conversationsUploaded: number;
-      conversationsDownloaded: number;
-      messagesVerified: number;
-      memoriesUpdated: number;
-      projectsUpdated: number;
-      artifactsTransferred: number;
-    };
+    counts: SyncOperationCounts;
     conflicts: SyncConflict[];
     devices: SyncDevice[];
     historyEntry: SyncHistoryEntry;
     unavailableDeviceName?: string;
   }> {
-    const { mode, config, onProgress, targetDeviceId } = params;
+    const { mode, config, onProgress, targetDeviceId, forceFullBackfill } = params;
     const syncOpId = `sync_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const checkpoint = loadSyncCheckpoint(this.ctx.uid);
+    const syncMode: SyncMode =
+      forceFullBackfill || !checkpoint.backfillCompleted ? 'initial_backfill' : 'incremental';
     let bytesTransferred = 0;
-    const counts = {
+    const counts: SyncOperationCounts = {
+      historicalDiscovered: 0,
+      alreadyPresent: 0,
+      recordsUploaded: 0,
+      recordsDownloaded: 0,
+      recordsMerged: 0,
+      recordsMigrated: 0,
+      filesVerified: 0,
+      conflictsDetected: 0,
+      excludedBySettings: 0,
+      failedRecords: 0,
       conversationsUploaded: 0,
       conversationsDownloaded: 0,
       messagesVerified: 0,
@@ -665,7 +1007,26 @@ export class AyatrisyaSyncClient {
       artifactsTransferred: 0,
     };
 
-    onProgress?.({ active: true, syncOpId, phase: 'discovering', bytesTransferred: 0, totalBytes: 0 });
+    const emitState = (
+      state: InitialSyncState,
+      phase: TransferProgress['phase'],
+      totalBytes = 0,
+      currentItem?: string,
+      active = true,
+    ) => {
+      onProgress?.({
+        active,
+        syncOpId,
+        syncMode,
+        state,
+        phase,
+        bytesTransferred,
+        totalBytes,
+        currentItem,
+      });
+    };
+
+    emitState('DEVICE_DISCOVERY', 'discovering');
     await this.ensureEnrolled();
     if (!hasLocalSyncKey(this.ctx.uid)) {
       await this.claimPendingKeyTransfer().catch(() => false);
@@ -674,7 +1035,6 @@ export class AyatrisyaSyncClient {
     const devices = hb.devices;
     const creds = getStoredDeviceCredentials(this.ctx.uid)!;
 
-    // If a specific peer device is required (two-device manual sync check) and offline, refuse false success
     if (targetDeviceId) {
       const target = devices.find((d) => d.deviceId === targetDeviceId);
       if (!target || !target.online) {
@@ -682,6 +1042,8 @@ export class AyatrisyaSyncClient {
         const entry: SyncHistoryEntry = {
           id: crypto.randomUUID(),
           syncOpId,
+          syncMode,
+          state: 'FAILED',
           timestamp: Date.now(),
           mode,
           status: 'failed',
@@ -694,8 +1056,11 @@ export class AyatrisyaSyncClient {
         };
         appendSyncHistory(this.ctx.uid, entry);
         await this.sendHeartbeat(false);
+        emitState('FAILED', 'failed', 0, unavailableName, false);
         return {
           syncOpId,
+          syncMode,
+          state: 'FAILED',
           status: 'waiting_for_device',
           pushedCount: 0,
           pulledCount: 0,
@@ -713,10 +1078,10 @@ export class AyatrisyaSyncClient {
       .filter(([, v]) => v)
       .map(([k]) => k);
 
-    onProgress?.({ active: true, syncOpId, phase: 'preparing', bytesTransferred: 0, totalBytes: 0 });
-    const [manifestRes, localRecords] = await Promise.all([
+    emitState('LOCAL_DATA_INVENTORY', 'preparing');
+    const [manifestRes, discovery] = await Promise.all([
       this.request(`/api/sync/manifest?categories=${encodeURIComponent(enabledCategories.join(','))}`, { method: 'GET' }),
-      collectLocalSyncRecords(this.ctx.uid, config.categories),
+      discoverHistoricalLocalRecords(this.ctx.uid, config.categories),
     ]);
     if (!manifestRes.ok) throw new Error(`Manifest fetch failed (${manifestRes.status}).`);
     const manifestData = await manifestRes.json();
@@ -730,12 +1095,20 @@ export class AyatrisyaSyncClient {
       encrypted?: boolean;
     }>;
 
+    const localRecords = discovery.records;
+    counts.historicalDiscovered = discovery.historicalDiscovered;
+    counts.recordsMigrated = discovery.recordsMigrated;
+    counts.excludedBySettings = discovery.excludedBySettings;
+    counts.failedRecords += discovery.migrationFailures.length;
+    checkpoint.legacyMigrationFailures = discovery.migrationFailures;
+
+    emitState('HISTORICAL_RECONCILIATION', 'comparing');
     const remoteMap = new Map(remoteItems.map((it) => [`${it.category}:${it.objectId}`, it]));
     const localMap = new Map(localRecords.map((r) => [`${r.category}:${r.objectId}`, r]));
 
-    // Ensure key availability: never silently create a mismatched random key on a second device when remote encrypted items exist
     if (config.e2eeEnabled && !hasLocalSyncKey(this.ctx.uid) && remoteItems.some((r) => r.encrypted)) {
       await this.sendHeartbeat(false);
+      emitState('FAILED', 'failed', 0, 'Missing decryption key', false);
       throw new RecoveryBundleError(
         'MISSING_KEY',
         'Encryption key is not yet on this device. Click "Send Key" from your other online device or import your Recovery Bundle in Security.',
@@ -744,7 +1117,6 @@ export class AyatrisyaSyncClient {
 
     const syncKey = config.e2eeEnabled ? await getOrCreateLocalSyncKey(this.ctx.uid) : null;
 
-    // Proactively share DEK via ECDH with any online peer device that has a publicKeyJwk
     if (syncKey) {
       for (const peer of devices) {
         if (peer.deviceId !== creds.deviceId && peer.enrollmentStatus === 'active' && peer.publicKeyJwk) {
@@ -753,8 +1125,8 @@ export class AyatrisyaSyncClient {
       }
     }
 
-    // Determine local -> remote pushes
-    onProgress?.({ active: true, syncOpId, phase: 'encrypting', bytesTransferred: 0, totalBytes: 0 });
+    // Encrypt & prepare local records + historical binary blobs
+    emitState('ENCRYPTION', 'encrypting');
     const toPush: Array<{
       category: SyncCategory;
       objectId: string;
@@ -767,16 +1139,84 @@ export class AyatrisyaSyncClient {
       payload: unknown;
     }> = [];
 
+    const effectiveHashByKey = new Map<string, string>();
+    const blobTransfersToUpload: Array<{
+      attId: string;
+      bytes: Uint8Array;
+      mimeType: string;
+      fileName: string;
+      plainHash: string;
+      blobContentHash: string;
+    }> = [];
+
     for (const local of localRecords) {
       const key = `${local.category}:${local.objectId}`;
       const remote = remoteMap.get(key);
-      const plainHash = await sha256HexClient(JSON.stringify(local.payload));
-      if (remote && remote.contentHash === plainHash && !local.deleted) {
-        continue; // Unchanged
+
+      let effectivePayload = local.payload;
+      if (local.category === 'artifacts' && local.objectId.startsWith('att:')) {
+        const attId = local.objectId.slice(4);
+        const blobEntry = discovery.blobBytesByAttachmentId.get(attId);
+        if (blobEntry) {
+          const plainHash = await sha256HexClient(blobEntry.bytes);
+          const cachedBlob = checkpoint.uploadedBlobHashes[plainHash];
+          let uploadBytes = blobEntry.bytes;
+          let blobContentHash = cachedBlob?.completed && cachedBlob.contentHash ? cachedBlob.contentHash : plainHash;
+          let needsUpload = !cachedBlob?.completed;
+
+          if (needsUpload && syncKey) {
+            const aad = `${this.ctx.uid}:blob:${attId}`;
+            const encBlob = await encryptSyncPayload(
+              syncKey,
+              {
+                dataBase64: uint8ToBase64(blobEntry.bytes),
+                mimeType: blobEntry.mimeType,
+                fileName: blobEntry.fileName,
+                plainHash,
+              },
+              aad,
+            );
+            uploadBytes = new TextEncoder().encode(
+              JSON.stringify({ v: 1, encrypted: true, iv: encBlob.iv, ciphertext: encBlob.ciphertext }),
+            );
+            blobContentHash = await sha256HexClient(uploadBytes);
+          }
+
+          const objPayload = (local.payload && typeof local.payload === 'object' ? local.payload : {}) as Record<string, unknown>;
+          effectivePayload = {
+            ...objPayload,
+            blobTransfer: {
+              contentHash: blobContentHash,
+              plainHash,
+              encrypted: Boolean(syncKey),
+              totalBytes: blobEntry.bytes.length,
+              mimeType: blobEntry.mimeType,
+              fileName: blobEntry.fileName,
+            },
+          };
+          if (needsUpload) {
+            blobTransfersToUpload.push({
+              attId,
+              bytes: uploadBytes,
+              mimeType: syncKey ? 'application/json' : blobEntry.mimeType,
+              fileName: blobEntry.fileName,
+              plainHash,
+              blobContentHash,
+            });
+          }
+        }
       }
+
+      const plainHash = await sha256HexClient(JSON.stringify(effectivePayload));
+      effectiveHashByKey.set(key, plainHash);
+      if (remote && remote.contentHash === plainHash && !local.deleted) {
+        counts.alreadyPresent++;
+        continue;
+      }
+
       if (syncKey) {
         const aad = `${this.ctx.uid}:${local.category}:${local.objectId}`;
-        const enc = await encryptSyncPayload(syncKey, local.payload, aad);
+        const enc = await encryptSyncPayload(syncKey, effectivePayload, aad);
         toPush.push({
           category: local.category,
           objectId: local.objectId,
@@ -797,12 +1237,12 @@ export class AyatrisyaSyncClient {
           deleted: local.deleted,
           contentHash: plainHash,
           encrypted: false,
-          payload: local.payload,
+          payload: effectivePayload,
         });
       }
     }
 
-    // Determine remote -> local pulls
+    // Reconcile remote -> local pulls (union: pull anything missing locally or changed remotely)
     const toPullKeys: Array<{ category: SyncCategory; objectId: string }> = [];
     for (const remote of remoteItems) {
       if (remote.deleted) continue;
@@ -811,47 +1251,86 @@ export class AyatrisyaSyncClient {
       if (!local) {
         toPullKeys.push({ category: remote.category, objectId: remote.objectId });
       } else {
-        const localHash = await sha256HexClient(JSON.stringify(local.payload));
+        const localHash = effectiveHashByKey.get(key) ?? (await sha256HexClient(JSON.stringify(local.payload)));
         if (localHash !== remote.contentHash && remote.updatedAt >= local.updatedAt) {
           toPullKeys.push({ category: remote.category, objectId: remote.objectId });
         }
       }
     }
 
-    const estimatedTotal = toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0) + toPullKeys.length * 512;
+    const estimatedTotal =
+      toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0) +
+      blobTransfersToUpload.reduce((acc, b) => acc + b.bytes.length, 0) +
+      toPullKeys.length * 512;
 
     let pushedCount = 0;
     let conflicts: SyncConflict[] = [];
-    if (toPush.length > 0) {
-      onProgress?.({ active: true, syncOpId, phase: 'uploading', bytesTransferred, totalBytes: estimatedTotal });
-      const pushRes = await this.request('/api/sync/push', {
-        method: 'POST',
-        body: JSON.stringify({
-          nonce: crypto.randomUUID(),
-          timestampMs: Date.now(),
-          changes: toPush,
-        }),
-      });
-      if (!pushRes.ok) {
-        const err = await pushRes.json().catch(() => ({}));
-        throw new Error(err.error || `Sync push failed (${pushRes.status}).`);
+
+    if (blobTransfersToUpload.length > 0 || toPush.length > 0) {
+      emitState('UPLOAD', 'uploading', estimatedTotal);
+      for (const blobItem of blobTransfersToUpload) {
+        try {
+          const prevUploadId = checkpoint.uploadedBlobHashes[blobItem.plainHash]?.uploadId;
+          const upRes = await this.uploadBlobChunked(
+            blobItem.bytes,
+            blobItem.mimeType,
+            blobItem.fileName,
+            (transferred) => {
+              emitState('UPLOAD', 'uploading', estimatedTotal, blobItem.fileName);
+              void transferred;
+            },
+            prevUploadId,
+          );
+          checkpoint.uploadedBlobHashes[blobItem.plainHash] = {
+            uploadId: upRes.uploadId,
+            contentHash: blobItem.blobContentHash,
+            completed: true,
+          };
+          bytesTransferred += blobItem.bytes.length;
+          counts.filesVerified++;
+          saveSyncCheckpoint(this.ctx.uid, checkpoint);
+        } catch {
+          counts.failedRecords++;
+        }
       }
-      const pushData = await pushRes.json();
-      const applied = (pushData.applied || []) as Array<{ category: SyncCategory }>;
-      pushedCount = applied.length;
-      for (const a of applied) {
-        if (a.category === 'conversations') counts.conversationsUploaded++;
-        else if (a.category === 'memory') counts.memoriesUpdated++;
-        else if (a.category === 'projects') counts.projectsUpdated++;
-        else if (a.category === 'artifacts') counts.artifactsTransferred++;
+
+      if (toPush.length > 0) {
+        const pushRes = await this.request('/api/sync/push', {
+          method: 'POST',
+          body: JSON.stringify({
+            nonce: crypto.randomUUID(),
+            timestampMs: Date.now(),
+            changes: toPush,
+          }),
+        });
+        if (!pushRes.ok) {
+          const err = await pushRes.json().catch(() => ({}));
+          emitState('FAILED', 'failed', estimatedTotal, err.error || 'Push failed', false);
+          throw new Error(err.error || `Sync push failed (${pushRes.status}).`);
+        }
+        const pushData = await pushRes.json();
+        const applied = (pushData.applied || []) as Array<{ category: SyncCategory; objectId: string }>;
+        pushedCount = applied.length;
+        counts.recordsUploaded += applied.length;
+        for (const a of applied) {
+          const k = `${a.category}:${a.objectId}`;
+          if (!checkpoint.pushedObjectKeys.includes(k)) checkpoint.pushedObjectKeys.push(k);
+          if (a.category === 'conversations') counts.conversationsUploaded++;
+          else if (a.category === 'memory') counts.memoriesUpdated++;
+          else if (a.category === 'projects') counts.projectsUpdated++;
+          else if (a.category === 'artifacts') counts.artifactsTransferred++;
+        }
+        conflicts = pushData.conflicts || [];
+        counts.conflictsDetected = conflicts.length;
+        bytesTransferred += toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0);
+        saveSyncCheckpoint(this.ctx.uid, checkpoint);
       }
-      conflicts = pushData.conflicts || [];
-      bytesTransferred += toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0);
     }
 
     let pulledCount = 0;
+    const ownerId = resolveLocalOwnerId(this.ctx.uid);
     if (toPullKeys.length > 0) {
-      onProgress?.({ active: true, syncOpId, phase: 'downloading', bytesTransferred, totalBytes: estimatedTotal });
+      emitState('DOWNLOAD', 'downloading', estimatedTotal);
       const pullRes = await this.request('/api/sync/pull', {
         method: 'POST',
         body: JSON.stringify({ keys: toPullKeys }),
@@ -859,7 +1338,7 @@ export class AyatrisyaSyncClient {
       if (!pullRes.ok) throw new Error(`Sync pull failed (${pullRes.status}).`);
       const pullData = await pullRes.json();
 
-      onProgress?.({ active: true, syncOpId, phase: 'decrypting', bytesTransferred, totalBytes: estimatedTotal });
+      emitState('DECRYPTION', 'decrypting', estimatedTotal);
       const decodedRecords: Array<{ rec: any; decoded: unknown }> = [];
       for (const rec of pullData.records || []) {
         let decoded = rec.payload;
@@ -876,15 +1355,65 @@ export class AyatrisyaSyncClient {
         }
         const verifiedHash = await sha256HexClient(JSON.stringify(decoded));
         if (verifiedHash !== rec.contentHash) {
-          throw new Error(`Integrity check failed for ${rec.category}:${rec.objectId}`);
+          counts.failedRecords++;
+          continue;
         }
         decodedRecords.push({ rec, decoded });
       }
 
-      onProgress?.({ active: true, syncOpId, phase: 'applying', bytesTransferred, totalBytes: estimatedTotal });
+      emitState('LEGACY_MIGRATION', 'migrating', estimatedTotal);
+      emitState('LOCAL_PERSISTENCE', 'applying', estimatedTotal);
       for (const { rec, decoded } of decodedRecords) {
         const written = await applyRemoteSyncRecord(this.ctx.uid, rec.category, rec.objectId, decoded);
         counts.messagesVerified += written.messagesWritten;
+        counts.recordsMigrated += written.migrated;
+        counts.recordsDownloaded++;
+
+        // Download, decrypt, verify SHA-256 & persist binary blob for artifacts
+        if (
+          rec.category === 'artifacts' &&
+          decoded &&
+          typeof decoded === 'object' &&
+          (decoded as Record<string, unknown>).blobTransfer
+        ) {
+          const bt = (decoded as { blobTransfer: { contentHash: string; plainHash: string; encrypted: boolean; mimeType: string; fileName: string } }).blobTransfer;
+          const attRec = (decoded as { record?: Record<string, unknown> }).record || {};
+          try {
+            const blobRes = await this.request(`/api/sync/blobs/${encodeURIComponent(bt.contentHash)}`, { method: 'GET' });
+            if (!blobRes.ok) throw new Error(`Blob download failed (${blobRes.status})`);
+            const blobData = await blobRes.json();
+            const rawBytes = base64ToUint8(String(blobData.dataBase64 || ''));
+            let plainBytes = rawBytes;
+            if (bt.encrypted) {
+              if (!syncKey) throw new RecoveryBundleError('MISSING_KEY', 'Missing key to decrypt artifact blob.');
+              const envelope = JSON.parse(new TextDecoder().decode(rawBytes));
+              const attId = String(rec.objectId).replace(/^att:/, '');
+              const aad = `${this.ctx.uid}:blob:${attId}`;
+              const decrypted = (await decryptSyncPayload(syncKey, envelope.iv, envelope.ciphertext, aad)) as { dataBase64: string };
+              plainBytes = base64ToUint8(decrypted.dataBase64);
+            }
+            const actualPlainHash = await sha256HexClient(plainBytes);
+            if (actualPlainHash !== bt.plainHash) {
+              throw new Error(`Destination hash mismatch for ${bt.fileName}`);
+            }
+            const blobObj = new Blob([plainBytes.slice().buffer], { type: bt.mimeType || 'application/octet-stream' });
+            await putRecordByOwner('blobs', ownerId, {
+              ...attRec,
+              id: attRec.id || String(rec.objectId).replace(/^att:/, ''),
+              data: blobObj,
+            });
+            repository.notify();
+            counts.filesVerified++;
+            if (!checkpoint.verifiedBlobHashes.includes(bt.plainHash)) {
+              checkpoint.verifiedBlobHashes.push(bt.plainHash);
+            }
+          } catch {
+            counts.failedRecords++;
+          }
+        }
+
+        const k = `${rec.category}:${rec.objectId}`;
+        if (!checkpoint.pulledObjectKeys.includes(k)) checkpoint.pulledObjectKeys.push(k);
         if (rec.category === 'conversations') counts.conversationsDownloaded++;
         else if (rec.category === 'memory') counts.memoriesUpdated++;
         else if (rec.category === 'projects') counts.projectsUpdated++;
@@ -892,35 +1421,52 @@ export class AyatrisyaSyncClient {
         bytesTransferred += JSON.stringify(decoded).length;
         pulledCount++;
       }
-
-      onProgress?.({ active: true, syncOpId, phase: 'verifying', bytesTransferred, totalBytes: estimatedTotal });
+      saveSyncCheckpoint(this.ctx.uid, checkpoint);
     }
 
-    // Also pull any open conflicts
+    emitState('INTEGRITY_VERIFICATION', 'verifying', bytesTransferred);
     const conflictRes = await this.request('/api/sync/conflicts', { method: 'GET' });
     if (conflictRes.ok) {
       const cData = await conflictRes.json();
       conflicts = cData.conflicts || conflicts;
     }
+    counts.conflictsDetected = conflicts.length;
+    counts.recordsMerged = counts.recordsUploaded + counts.recordsDownloaded;
+
+    const isPartial =
+      counts.failedRecords > 0 ||
+      conflicts.length > 0 ||
+      counts.excludedBySettings > 0;
+    const finalState: InitialSyncState = isPartial ? 'PARTIALLY_COMPLETED' : 'COMPLETED';
+    const finalStatus: 'success' | 'partial' = isPartial ? 'partial' : 'success';
+
+    if (syncMode === 'initial_backfill' && counts.failedRecords === 0) {
+      checkpoint.backfillCompleted = true;
+      checkpoint.lastBackfillAt = Date.now();
+    }
+    checkpoint.lastIncrementalSyncAt = Date.now();
+    saveSyncCheckpoint(this.ctx.uid, checkpoint);
 
     const doneHb = await this.sendHeartbeat(false);
-    onProgress?.({ active: false, syncOpId, phase: 'completed', bytesTransferred, totalBytes: bytesTransferred });
+    emitState(finalState, isPartial ? 'partial' : 'completed', bytesTransferred, undefined, false);
 
     const parts: string[] = [];
-    if (counts.conversationsUploaded) parts.push(`${counts.conversationsUploaded} conv uploaded`);
-    if (counts.conversationsDownloaded) parts.push(`${counts.conversationsDownloaded} conv downloaded`);
-    if (counts.messagesVerified) parts.push(`${counts.messagesVerified} msg verified`);
-    if (counts.memoriesUpdated) parts.push(`${counts.memoriesUpdated} memory updated`);
-    if (counts.projectsUpdated) parts.push(`${counts.projectsUpdated} project updated`);
-    if (counts.artifactsTransferred) parts.push(`${counts.artifactsTransferred} file transferred`);
+    if (counts.historicalDiscovered) parts.push(`${counts.historicalDiscovered} discovered`);
+    if (counts.recordsUploaded) parts.push(`${counts.recordsUploaded} uploaded`);
+    if (counts.recordsDownloaded) parts.push(`${counts.recordsDownloaded} downloaded`);
+    if (counts.filesVerified) parts.push(`${counts.filesVerified} files verified`);
+    if (counts.excludedBySettings) parts.push(`${counts.excludedBySettings} excluded`);
+    if (counts.failedRecords) parts.push(`${counts.failedRecords} failed`);
     if (parts.length === 0) parts.push('Up to date (0 changes)');
 
     const entry: SyncHistoryEntry = {
       id: crypto.randomUUID(),
       syncOpId,
+      syncMode,
+      state: finalState,
       timestamp: Date.now(),
       mode,
-      status: conflicts.length > 0 ? 'partial' : 'success',
+      status: finalStatus,
       pushedCount,
       pulledCount,
       bytesTransferred,
@@ -928,12 +1474,13 @@ export class AyatrisyaSyncClient {
       summary: `${parts.join(', ')}${conflicts.length ? ` · ${conflicts.length} conflict(s)` : ''}`,
     };
     appendSyncHistory(this.ctx.uid, entry);
-
     saveStoredDeviceCredentials(this.ctx.uid, creds);
 
     return {
       syncOpId,
-      status: 'success',
+      syncMode,
+      state: finalState,
+      status: finalStatus,
       pushedCount,
       pulledCount,
       bytesTransferred,

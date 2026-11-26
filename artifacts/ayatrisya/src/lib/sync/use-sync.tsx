@@ -15,11 +15,14 @@ import {
   hasLocalSyncKey,
 } from './sync-crypto';
 import type {
+  InitialSyncState,
   SyncCategory,
   SyncConfig,
   SyncConflict,
   SyncDevice,
   SyncHistoryEntry,
+  SyncMode,
+  SyncOperationCounts,
   SyncStatusState,
   TransferProgress,
 } from './sync-types';
@@ -32,13 +35,16 @@ interface SyncContextValue {
   pendingCount: number;
   lastSyncAt: number | null;
   lastError: string | null;
+  lastCounts: SyncOperationCounts | null;
+  syncState: InitialSyncState | null;
+  syncMode: SyncMode | null;
   config: SyncConfig;
   progress: TransferProgress;
   conflicts: SyncConflict[];
   history: SyncHistoryEntry[];
   panelOpen: boolean;
   setPanelOpen: (open: boolean) => void;
-  triggerManualSync: (targetDeviceId?: string) => Promise<void>;
+  triggerManualSync: (targetDeviceId?: string, forceFullBackfill?: boolean) => Promise<void>;
   setAutoSyncEnabled: (enabled: boolean) => void;
   toggleCategory: (cat: SyncCategory) => void;
   setE2eeEnabled: (enabled: boolean) => void;
@@ -73,6 +79,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const [pendingCount, setPendingCount] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [lastCounts, setLastCounts] = useState<SyncOperationCounts | null>(null);
+  const [syncState, setSyncState] = useState<InitialSyncState | null>(null);
+  const [syncMode, setSyncMode] = useState<SyncMode | null>(null);
   const [config, setConfig] = useState<SyncConfig>(() =>
     uid ? loadSyncConfig(uid) : defaultSyncConfig(),
   );
@@ -171,7 +180,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   }, [uid, refreshDevices, pendingCount]);
 
   const triggerManualSync = useCallback(
-    async (targetDeviceId?: string) => {
+    async (targetDeviceId?: string, forceFullBackfill = false) => {
       const client = clientRef.current;
       if (!client || !uid) {
         setLastError('Sign in to synchronize across devices.');
@@ -194,14 +203,25 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           config,
           onProgress: setProgress,
           targetDeviceId,
+          forceFullBackfill,
         });
         setDevices(res.devices);
         setConflicts(res.conflicts);
         setHistory(loadSyncHistory(uid));
+        setLastCounts(res.counts);
+        setSyncState(res.state);
+        setSyncMode(res.syncMode);
 
         if (res.status === 'waiting_for_device') {
           setStatus('waiting');
           setLastError(`Target device "${res.unavailableDeviceName}" is offline. Pending changes preserved.`);
+        } else if (res.status === 'partial') {
+          setPendingCount(res.counts.failedRecords + res.conflicts.length);
+          setLastSyncAt(res.historyEntry.timestamp);
+          setStatus('pending');
+          if (res.counts.failedRecords > 0) {
+            setLastError(`${res.counts.failedRecords} record(s) or file(s) failed verification. Retry sync to resume.`);
+          }
         } else {
           setPendingCount(0);
           setLastSyncAt(res.historyEntry.timestamp);
@@ -210,6 +230,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Synchronization failed.';
         setLastError(msg);
+        setSyncState('FAILED');
         setStatus('failed');
       } finally {
         syncingRef.current = false;
@@ -320,6 +341,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     pendingCount,
     lastSyncAt,
     lastError,
+    lastCounts,
+    syncState,
+    syncMode,
     config,
     progress,
     conflicts,

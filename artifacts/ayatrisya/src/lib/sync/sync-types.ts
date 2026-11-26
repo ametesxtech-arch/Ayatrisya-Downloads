@@ -56,7 +56,34 @@ export interface SyncConflict {
   resolved: boolean;
 }
 
+export type InitialSyncState =
+  | 'DEVICE_DISCOVERY'
+  | 'LOCAL_DATA_INVENTORY'
+  | 'HISTORICAL_RECONCILIATION'
+  | 'ENCRYPTION'
+  | 'UPLOAD'
+  | 'DOWNLOAD'
+  | 'DECRYPTION'
+  | 'LEGACY_MIGRATION'
+  | 'LOCAL_PERSISTENCE'
+  | 'INTEGRITY_VERIFICATION'
+  | 'COMPLETED'
+  | 'PARTIALLY_COMPLETED'
+  | 'FAILED';
+
+export type SyncMode = 'initial_backfill' | 'incremental';
+
 export interface SyncOperationCounts {
+  historicalDiscovered: number;
+  alreadyPresent: number;
+  recordsUploaded: number;
+  recordsDownloaded: number;
+  recordsMerged: number;
+  recordsMigrated: number;
+  filesVerified: number;
+  conflictsDetected: number;
+  excludedBySettings: number;
+  failedRecords: number;
   conversationsUploaded: number;
   conversationsDownloaded: number;
   messagesVerified: number;
@@ -65,9 +92,23 @@ export interface SyncOperationCounts {
   artifactsTransferred: number;
 }
 
+export interface SyncCheckpoint {
+  uid: string;
+  backfillCompleted: boolean;
+  lastBackfillAt?: number;
+  lastIncrementalSyncAt?: number;
+  pushedObjectKeys: string[];
+  pulledObjectKeys: string[];
+  uploadedBlobHashes: Record<string, { uploadId?: string; contentHash?: string; completed: boolean }>;
+  verifiedBlobHashes: string[];
+  legacyMigrationFailures: Array<{ store: string; id: string; reason: string }>;
+}
+
 export interface SyncHistoryEntry {
   id: string;
   syncOpId?: string;
+  syncMode?: SyncMode;
+  state?: InitialSyncState;
   timestamp: number;
   mode: 'manual' | 'auto';
   status: 'success' | 'partial' | 'failed';
@@ -82,6 +123,8 @@ export interface SyncHistoryEntry {
 export interface TransferProgress {
   active: boolean;
   syncOpId?: string;
+  syncMode?: SyncMode;
+  state?: InitialSyncState;
   phase:
     | 'idle'
     | 'discovering'
@@ -92,9 +135,12 @@ export interface TransferProgress {
     | 'uploading'
     | 'downloading'
     | 'decrypting'
+    | 'migrating'
     | 'applying'
     | 'verifying'
-    | 'completed';
+    | 'completed'
+    | 'partial'
+    | 'failed';
   bytesTransferred: number;
   totalBytes: number;
   currentItem?: string;

@@ -45,6 +45,9 @@ export function SyncPanel() {
     pendingCount,
     lastSyncAt,
     lastError,
+    lastCounts,
+    syncState,
+    syncMode,
     config,
     progress,
     conflicts,
@@ -216,22 +219,38 @@ export function SyncPanel() {
                         : 'Never synced on this session'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!user || guest || status === 'syncing'}
-                    onClick={() => void triggerManualSync()}
-                    data-testid="button-sync-now"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
-                  >
-                    <RefreshCw size={13} className={status === 'syncing' ? 'animate-spin' : ''} />
-                    {status === 'syncing' ? 'Syncing...' : 'Sync now'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!user || guest || status === 'syncing'}
+                      onClick={() => void triggerManualSync(undefined, true)}
+                      data-testid="button-full-backfill"
+                      title="Re-scan all historical local records & reconcile account-wide"
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[.04] px-2.5 py-2 text-[11px] font-medium text-slate-200 hover:bg-white/[.08] disabled:opacity-40 cursor-pointer"
+                    >
+                      Full Backfill
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!user || guest || status === 'syncing'}
+                      onClick={() => void triggerManualSync()}
+                      data-testid="button-sync-now"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
+                    >
+                      <RefreshCw size={13} className={status === 'syncing' ? 'animate-spin' : ''} />
+                      {status === 'syncing' ? 'Syncing...' : 'Sync now'}
+                    </button>
+                  </div>
                 </div>
 
                 {progress.active && (
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px] text-slate-300">
-                      <span className="capitalize">{progress.phase}...</span>
+                      <span className="capitalize">
+                        {progress.state ? `${progress.state} · ` : ''}
+                        {progress.phase}...
+                        {progress.currentItem ? ` (${progress.currentItem})` : ''}
+                      </span>
                       <span>
                         {progress.totalBytes > 0
                           ? `${progress.bytesTransferred} / ${progress.totalBytes} B (${pct}%)`
@@ -243,6 +262,60 @@ export function SyncPanel() {
                         className="h-full bg-violet-500 transition-all"
                         style={{ width: `${progress.totalBytes > 0 ? pct : 35}%` }}
                       />
+                    </div>
+                  </div>
+                )}
+
+                {lastCounts && (
+                  <div
+                    data-testid="sync-reconciliation-metrics"
+                    className="rounded-lg border border-white/[.06] bg-black/25 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400">
+                      <span>
+                        Reconciliation Report · {syncMode === 'initial_backfill' ? 'Initial Full Backfill' : 'Incremental Sync'}
+                      </span>
+                      <span className="text-violet-300">{syncState || 'COMPLETED'}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Discovered</div>
+                        <div className="font-semibold text-white">{lastCounts.historicalDiscovered}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Already Present</div>
+                        <div className="font-semibold text-slate-200">{lastCounts.alreadyPresent}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Uploaded</div>
+                        <div className="font-semibold text-emerald-300">{lastCounts.recordsUploaded}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Downloaded</div>
+                        <div className="font-semibold text-sky-300">{lastCounts.recordsDownloaded}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Migrated</div>
+                        <div className="font-semibold text-violet-300">{lastCounts.recordsMigrated}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Files Verified</div>
+                        <div className="font-semibold text-emerald-300">{lastCounts.filesVerified}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Conflicts</div>
+                        <div className="font-semibold text-amber-300">{lastCounts.conflictsDetected}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Excluded</div>
+                        <div className="font-semibold text-slate-300">{lastCounts.excludedBySettings}</div>
+                      </div>
+                      <div className="rounded bg-white/[.03] px-2 py-1">
+                        <div className="text-slate-400 text-[10px]">Failed</div>
+                        <div className={`font-semibold ${lastCounts.failedRecords > 0 ? 'text-rose-400' : 'text-slate-300'}`}>
+                          {lastCounts.failedRecords}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}
