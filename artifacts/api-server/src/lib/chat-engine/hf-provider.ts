@@ -221,6 +221,7 @@ export class HfChatProvider {
           const errBody = await res.text().catch(() => "");
           lastStatus = res.status;
           lastError = `HF Router HTTP ${res.status}: ${errBody.slice(0, 200)}`;
+          if (res.status === 401 || res.status === 403) break;
           continue;
         }
 

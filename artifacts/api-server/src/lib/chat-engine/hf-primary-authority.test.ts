@@ -161,6 +161,46 @@ describe("Primary Model Authority & Strict Gemini Fallback Policy", () => {
     ).rejects.toThrow(/400|Invalid request/i);
   });
 
+  it("retries twice on HF Router HTTP 401 and then falls back to Gemini", async () => {
+    vi.stubEnv("HF_TOKEN", "hf_expired_token");
+    vi.stubEnv("GEMINI_API_KEY", "gemini_backup_key");
+
+    let hfAttempts = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("router.huggingface.co")) {
+        hfAttempts++;
+        return new Response(JSON.stringify({ error: "Invalid username or password." }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Fallback answer from Gemini" }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await orchestrator.generateChat({
+      messages: [{ role: "user", content: "Give me an interactive quiz" }],
+      model: "v1-fast",
+      mode: "Normal",
+      stream: false,
+      allowFallback: true,
+    });
+
+    expect(hfAttempts).toBe(2);
+    expect(result.provider).toBe("gemini");
+    expect(result.fallbackUsed).toBe(true);
+    expect(result.text).toBe("Fallback answer from Gemini");
+  });
+
   it("D & Space-404-fallthrough: maps v2-best to V2 model profile and falls through from 404 Space to HF Router", async () => {
     vi.stubEnv("HF_SPACE_URL", "https://dead-space.hf.space");
     vi.stubEnv("HF_TOKEN", "hf_test_primary");

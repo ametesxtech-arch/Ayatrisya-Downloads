@@ -1117,32 +1117,6 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           <div className="chat-composer-wrap chat-fluid-column">
             {id && !available && <p className="chat-model-footnote" data-testid="status-model-local-only">Selected model unavailable. New messages are saved locally and not sent.</p>}
             {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Max 623 MB per file · Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
-            {prefs.workspaceMode === 'developer' && contextTelemetry && (
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500" data-testid="chat-context-telemetry">
-                <span>
-                  Model:{' '}
-                  <strong className="text-slate-300" data-testid="chat-provider-identity">
-                    {prefs.model === 'v2-best' ? 'Ayatrisya V2 Best' : 'Ayatrisya V1 Fast'}
-                  </strong>
-                  {prefs.workspaceMode === 'developer' && activeProviderMeta && (
-                    <span className="ml-1.5 text-slate-500" title={activeProviderMeta.fallbackReason || undefined}>
-                      [Dev: {activeProviderMeta.provider} · {activeProviderMeta.model}
-                      {activeProviderMeta.fallbackUsed ? ' (fallback)' : ''}]
-                    </span>
-                  )}
-                  {' · '}Context:{' '}
-                  <strong className="text-slate-300">
-                    {contextTelemetry.estimatedInputTokens.toLocaleString()} / {contextTelemetry.contextWindowTokens.toLocaleString()} tok
-                  </strong>{' '}
-                  ({Math.round(contextTelemetry.utilizationRatio * 100)}%)
-                  {contextTelemetry.summarizedMessages > 0 && ` · Summarized: ${contextTelemetry.summarizedMessages}`}
-                  {contextTelemetry.retrievedHistoricalMessages > 0 && ` · Recalled: ${contextTelemetry.retrievedHistoricalMessages}`}
-                </span>
-                {stopReason !== 'complete' && (
-                  <span className="text-amber-300/90">Stopped: {stopReason}</span>
-                )}
-              </div>
-            )}
             <div className="chat-composer flex flex-col p-2.5 sm:p-2 rounded-2xl relative shadow-xl" data-testid="chat-composer">
               {/* TOP: Full-width Textarea */}
               <div className="w-full flex-1 min-h-[44px]">

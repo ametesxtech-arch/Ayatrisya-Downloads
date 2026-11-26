@@ -60,11 +60,12 @@ export class ChatProviderOrchestrator {
   private isRecoverableFallbackError(err: any, statusCode: number): boolean {
     if (err?.partialText) return false; // Never silently switch providers mid-stream
     if (err?.name === "AbortError") return false;
-    if (statusCode === 400 || statusCode === 401 || statusCode === 403) return false;
+    if (statusCode === 400) return false;
     const msg = String(err?.message || err || "");
-    if (/invalid.*request|invalid.*auth|unauthorized|forbidden|content.*policy|safety.*refusal|abort/i.test(msg)) {
+    if (/invalid.*request|content.*policy|safety.*refusal|abort/i.test(msg)) {
       return false;
     }
+    // Upstream provider 401/403/429/5xx/network errors must retry & fall back to healthy providers
     return true;
   }
 
@@ -202,8 +203,7 @@ export class ChatProviderOrchestrator {
         } catch (err: any) {
           lastStageErr = err;
           const statusCode = err?.statusCode || (err?.status ? Number(err.status) : 503);
-          const isTransient = !err?.partialText && (statusCode === 502 || statusCode === 503 || statusCode === 504 || /timeout|reset|econn|network/i.test(String(err?.message || "")));
-          if (attemptIdx === 0 && !diag && isTransient && this.isRecoverableFallbackError(err, statusCode)) {
+          if (attemptIdx === 0 && !diag && this.isRecoverableFallbackError(err, statusCode)) {
             retryCount++;
             await new Promise((r) => setTimeout(r, 150));
             continue;
