@@ -32,7 +32,7 @@ export interface EnhancedPromptResult {
 // Subject detection patterns
 const SUBJECT_PATTERNS = [
   { type: 'portrait', regex: /\b(woman|man|girl|boy|person|portrait|face|model|warrior|wizard|astronaut|cyborg|knight|queen|king|elderly|child|samurai|ninja|monk|priest|pilot|scientist)\b/i },
-  { type: 'animal', regex: /\b(cat|dog|tiger|lion|wolf|bird|dragon|horse|fox|bear|elephant|eagle|owl|kitten|puppy|fish|whale|creature|monster|phoenix|panther|cheetah|leopard|deer|stag|falcon|hawk|dolphin|shark)\b/i },
+  { type: 'animal', regex: /\b(cat|dog|cow|bull|calf|goat|sheep|pig|chicken|duck|rabbit|monkey|panda|giraffe|zebra|kangaroo|penguin|tiger|lion|wolf|bird|dragon|horse|fox|bear|elephant|eagle|owl|kitten|puppy|fish|whale|creature|monster|phoenix|panther|cheetah|leopard|deer|stag|falcon|hawk|dolphin|shark)\b/i },
   { type: 'vehicle', regex: /\b(car|supercar|hypercar|spaceship|motorcycle|plane|ship|boat|train|cyberpunk car|jet|rover|mech|mecha|submarine|yacht|aircraft)\b/i },
   { type: 'landscape', regex: /\b(mountain|forest|ocean|beach|lake|desert|waterfall|sunset|sunrise|canyon|valley|island|jungle|stars|galaxy|nebula|glacier|aurora|cliffs|fjord)\b/i },
   { type: 'cityscape', regex: /\b(city|cyberpunk|tokyo|street|building|skyline|futuristic city|village|castle|alley|interior|room|cafe|cabin|metropolis|bazaar|market)\b/i },

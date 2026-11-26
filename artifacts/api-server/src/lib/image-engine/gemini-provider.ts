@@ -64,12 +64,50 @@ export class GeminiImageProvider {
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
-      
+
       // Safety block check
       if (/safety|block|prohibited|harm/i.test(errorText)) {
         const safetyErr = new Error(`Gemini Imagen safety refusal: Prompt triggered content safety filters.`);
         (safetyErr as any).isSafetyRefusal = true;
         throw safetyErr;
+      }
+
+      // Fallback to Gemini Native Image Generation (:generateContent) if Imagen 3 is unavailable
+      const nativeModels = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"];
+      for (const nativeModel of nativeModels) {
+        try {
+          const nativeEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${nativeModel}:generateContent?key=${this.apiKey}`;
+          const nativeRes = await fetch(nativeEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+            }),
+            signal: AbortSignal.timeout(40000),
+          });
+          if (!nativeRes.ok) continue;
+          const nativeJson = (await nativeRes.json()) as any;
+          const parts = nativeJson?.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            const inline = part?.inlineData || part?.inline_data;
+            if (inline?.data && typeof inline.data === "string") {
+              const buf = Buffer.from(inline.data, "base64");
+              const val = validateImageBuffer(buf);
+              if (val.valid) {
+                return {
+                  fileName: `gemini-vision-${Date.now()}${val.ext}`,
+                  mimeType: val.mimeType!,
+                  dataBase64: inline.data,
+                  provider: "gemini",
+                  model: nativeModel,
+                  stage: 3,
+                  fallbackUsed: true,
+                };
+              }
+            }
+          }
+        } catch {}
       }
 
       if (response.status === 404) {
