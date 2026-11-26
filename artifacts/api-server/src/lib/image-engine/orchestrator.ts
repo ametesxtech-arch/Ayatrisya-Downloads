@@ -49,8 +49,12 @@ export class ImageProviderOrchestrator {
       throw new Error("Image generation requires a non-empty prompt.");
     }
 
-    const prompt = enrichImagePrompt(rawPrompt, { aspectRatio: config.aspectRatio });
+    const prompt = enrichImagePrompt(rawPrompt, {
+      style: config.style,
+      aspectRatio: config.aspectRatio,
+    });
     const negativePrompt = config.negativePrompt || DEFAULT_NEGATIVE_PROMPT;
+    const hasReferences = Array.isArray(config.referenceImages) && config.referenceImages.length > 0;
 
     // Determine optimal dimensions from aspectRatio if width/height not provided
     let width = config.width;
@@ -113,11 +117,19 @@ export class ImageProviderOrchestrator {
     }
 
     // ==========================================
-    // STAGE 2: HUGGING FACE INFERENCE API
+    // STAGE 2: HUGGING FACE INFERENCE API (AYATRISYA DEPLOYED PRIMARY)
     // ==========================================
     const stage2Start = Date.now();
     try {
-      if (!this.hfProvider.isConfigured()) {
+      if (hasReferences) {
+        stageAudit.push({
+          stage: 2,
+          provider: "huggingface",
+          status: "skipped",
+          reason: "Reference-image editing requires multimodal image-to-image endpoints (Gemini / FLUX.2).",
+          durationMs: Date.now() - stage2Start,
+        });
+      } else if (!this.hfProvider.isConfigured()) {
         stageAudit.push({
           stage: 2,
           provider: "huggingface",
@@ -153,7 +165,7 @@ export class ImageProviderOrchestrator {
     }
 
     // ==========================================
-    // STAGE 3: GOOGLE GEMINI (IMAGEN 3)
+    // STAGE 3: GOOGLE GEMINI (IMAGEN 3 / MULTIMODAL EDITING)
     // ==========================================
     const stage3Start = Date.now();
     try {
@@ -170,6 +182,7 @@ export class ImageProviderOrchestrator {
           prompt,
           aspectRatio: config.aspectRatio,
           format: config.format,
+          referenceImages: config.referenceImages,
         });
         stageAudit.push({
           stage: 3,
@@ -193,7 +206,7 @@ export class ImageProviderOrchestrator {
     }
 
     // ==========================================
-    // STAGE 4: CLOUDFLARE WORKERS AI (FINAL FALLBACK)
+    // STAGE 4: CLOUDFLARE WORKERS AI (FLUX.2 / FLUX.1 FALLBACK)
     // ==========================================
     const stage4Start = Date.now();
     try {
@@ -211,7 +224,9 @@ export class ImageProviderOrchestrator {
           aspectRatio: config.aspectRatio,
           width: width || config.width,
           height: height || config.height,
+          seed: config.seed,
           format: config.format,
+          referenceImages: config.referenceImages,
         });
         stageAudit.push({
           stage: 4,
@@ -258,4 +273,5 @@ export class ImageProviderOrchestrator {
   }
 }
 
+export const ImageProviderRouter = ImageProviderOrchestrator;
 export const imageOrchestrator = new ImageProviderOrchestrator();

@@ -10,6 +10,12 @@ import {
 } from "../cloudflare-image";
 import type { ImageGenerationResult } from "./ayatrisya-model";
 
+export const CLOUDFLARE_FLUX2_MODELS = [
+  "@cf/black-forest-labs/flux-2-klein-9b",
+  "@cf/black-forest-labs/flux-2-klein-4b",
+  "@cf/black-forest-labs/flux-2-dev",
+];
+
 export class CloudflareImageProvider {
   isConfigured(): boolean {
     return isCloudflareConfigured();
@@ -20,7 +26,9 @@ export class CloudflareImageProvider {
     aspectRatio?: string;
     width?: number;
     height?: number;
+    seed?: number;
     format?: "PNG" | "JPEG";
+    referenceImages?: Array<{ dataBase64: string; mimeType: string }>;
   }): Promise<ImageGenerationResult> {
     const config = getCloudflareConfig();
     if (!config) {
@@ -34,32 +42,68 @@ export class CloudflareImageProvider {
       throw new Error("Prompt cannot be empty for Cloudflare image generation.");
     }
 
-    const modelsToTry = [CLOUDFLARE_PRIMARY_IMAGE_MODEL, ...CLOUDFLARE_FALLBACK_IMAGE_MODELS];
+    const hasReferences = Array.isArray(data.referenceImages) && data.referenceImages.length > 0;
+    // When editing / using reference images, only FLUX.2 multipart models support input images
+    const modelsToTry = hasReferences
+      ? CLOUDFLARE_FLUX2_MODELS
+      : [
+          ...CLOUDFLARE_FLUX2_MODELS,
+          CLOUDFLARE_PRIMARY_IMAGE_MODEL,
+          ...CLOUDFLARE_FALLBACK_IMAGE_MODELS,
+        ];
     let lastError = "";
 
     for (const model of modelsToTry) {
       try {
         const endpoint = `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/ai/run/${model}`;
-        const bodyPayload: Record<string, any> = { prompt };
-        if (data.width) bodyPayload.width = data.width;
-        if (data.height) bodyPayload.height = data.height;
-        if (model.includes("flux-1-schnell")) {
-          bodyPayload.num_steps = 8; // 8 steps gives sharper detail than default 4 while staying fast
-        } else if (model.includes("stable-diffusion")) {
-          bodyPayload.num_steps = 20;
-          bodyPayload.guidance = 7.5;
-        }
+        const isFlux2 = model.includes("flux-2-");
 
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${config.apiToken}`,
-            "Content-Type": "application/json",
-            Accept: "image/png, image/jpeg, application/json",
-          },
-          body: JSON.stringify(bodyPayload),
-          signal: AbortSignal.timeout(35000),
-        });
+        let response: Response;
+        if (isFlux2) {
+          const form = new FormData();
+          form.append("prompt", prompt);
+          if (data.width) form.append("width", String(data.width));
+          if (data.height) form.append("height", String(data.height));
+          if (data.seed !== undefined) form.append("seed", String(data.seed));
+          if (model.includes("flux-2-dev")) form.append("steps", "25");
+          if (hasReferences) {
+            data.referenceImages!.slice(0, 4).forEach((ref, idx) => {
+              const raw = Buffer.from(ref.dataBase64, "base64");
+              const blob = new Blob([raw], { type: ref.mimeType || "image/png" });
+              form.append(`input_image_${idx}`, blob, `ref_${idx}.png`);
+            });
+          }
+          response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${config.apiToken}`,
+              Accept: "image/png, image/jpeg, application/json",
+            },
+            body: form,
+            signal: AbortSignal.timeout(45000),
+          });
+        } else {
+          const bodyPayload: Record<string, any> = { prompt };
+          if (data.width) bodyPayload.width = data.width;
+          if (data.height) bodyPayload.height = data.height;
+          if (data.seed !== undefined) bodyPayload.seed = data.seed;
+          if (model.includes("flux-1-schnell")) {
+            bodyPayload.steps = 8;
+          } else if (model.includes("stable-diffusion")) {
+            bodyPayload.num_steps = 20;
+            bodyPayload.guidance = 7.5;
+          }
+          response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${config.apiToken}`,
+              "Content-Type": "application/json",
+              Accept: "image/png, image/jpeg, application/json",
+            },
+            body: JSON.stringify(bodyPayload),
+            signal: AbortSignal.timeout(35000),
+          });
+        }
 
         if (response.status === 429) {
           const errJson = (await response.json().catch(() => ({}))) as any;

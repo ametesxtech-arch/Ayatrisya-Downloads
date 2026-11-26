@@ -9,11 +9,14 @@ export interface AyatrisyaImageConfig {
   negativePrompt?: string;
   format?: "PNG" | "JPEG";
   aspectRatio?: string;
+  style?: string;
   width?: number;
   height?: number;
   seed?: number;
   steps?: number;
   guidanceScale?: number;
+  count?: number;
+  referenceImages?: Array<{ dataBase64: string; mimeType: string }>;
 }
 
 export interface ImageGenerationResult {

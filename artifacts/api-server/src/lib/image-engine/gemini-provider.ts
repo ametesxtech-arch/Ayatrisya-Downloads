@@ -24,6 +24,7 @@ export class GeminiImageProvider {
     prompt: string;
     aspectRatio?: string;
     format?: "PNG" | "JPEG";
+    referenceImages?: Array<{ dataBase64: string; mimeType: string }>;
   }): Promise<ImageGenerationResult> {
     if (!this.apiKey) {
       throw new Error("GEMINI_API_KEY is not configured on the server.");
@@ -32,6 +33,59 @@ export class GeminiImageProvider {
     const prompt = data.prompt.trim();
     if (!prompt) {
       throw new Error("Prompt cannot be empty for Gemini image generation.");
+    }
+
+    const hasReferences = Array.isArray(data.referenceImages) && data.referenceImages.length > 0;
+
+    // When reference images are provided (image editing), never send to text-only Imagen :predict.
+    // Route directly to Gemini multimodal native image generation/editing.
+    if (hasReferences) {
+      const nativeModels = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"];
+      for (const nativeModel of nativeModels) {
+        try {
+          const nativeEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${nativeModel}:generateContent?key=${this.apiKey}`;
+          const partsPayload: Array<Record<string, unknown>> = [
+            ...data.referenceImages!.slice(0, 4).map((ref) => ({
+              inlineData: {
+                mimeType: ref.mimeType || "image/png",
+                data: ref.dataBase64,
+              },
+            })),
+            { text: prompt },
+          ];
+          const nativeRes = await fetch(nativeEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: partsPayload }],
+              generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+            }),
+            signal: AbortSignal.timeout(45000),
+          });
+          if (!nativeRes.ok) continue;
+          const nativeJson = (await nativeRes.json()) as any;
+          const parts = nativeJson?.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            const inline = part?.inlineData || part?.inline_data;
+            if (inline?.data && typeof inline.data === "string") {
+              const buf = Buffer.from(inline.data, "base64");
+              const val = validateImageBuffer(buf);
+              if (val.valid) {
+                return {
+                  fileName: `gemini-edit-${Date.now()}${val.ext}`,
+                  mimeType: val.mimeType!,
+                  dataBase64: inline.data,
+                  provider: "gemini",
+                  model: nativeModel,
+                  stage: 3,
+                  fallbackUsed: true,
+                };
+              }
+            }
+          }
+        } catch {}
+      }
+      throw new Error("Gemini image editing failed across multimodal image models.");
     }
 
     // Map aspect ratios to Imagen supported values: "1:1", "3:4", "4:3", "9:16", "16:9"

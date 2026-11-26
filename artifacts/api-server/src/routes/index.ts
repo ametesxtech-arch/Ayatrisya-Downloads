@@ -12,12 +12,14 @@ import presentationsRouter from "./presentations";
 import uploadsRouter from "./uploads";
 import voiceRouter from "./voice";
 import syncRouter from "./sync";
+import studio3dRouter from "./studio-3d";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
 router.use(integrationsRouter);
 router.use(modelRouter);
+router.use(studio3dRouter);
 router.use(authDesktopRouter);
 router.use(authCanvasRouter);
 router.use(tasksRouter);

@@ -13,17 +13,21 @@ import { modelClient } from '@/ai/client';
 import { errMsg, formatBytes, MAX_UPLOAD } from '@/lib/format';
 import { getGuestImageGenerationCount, GUEST_IMAGE_LIMIT, reserveGuestImageGeneration } from '@/ai/guest-image-quota';
 import { ImageStudioConversation } from '@/features/image-studio/ImageStudioConversation';
+import { ThreeDStudio } from '@/components/studios/ThreeDStudio';
 
 type Kind = 'image' | '3d' | 'music' | 'voice';
 const meta = {
   image: { eyebrow: 'Image studio', title: 'Image generation', modality: 'image', formats: ['PNG', 'JPEG'], noun: 'image', tag: 'image-prompt' },
-  '3d': { eyebrow: '3D studio', title: '3D generation', modality: '3d', formats: ['GLB'], noun: '3D model', tag: '3d-prompt' },
+  '3d': { eyebrow: '3D studio', title: '3D generation', modality: '3d', formats: ['GLB', 'GLTF', 'OBJ', 'STL', 'PLY'], noun: '3D model', tag: '3d-prompt' },
   music: { eyebrow: 'Music studio', title: 'Music generation', modality: 'music', formats: ['WAV', 'MP3'], noun: 'track', tag: 'music-prompt' },
 } as const;
 
 export default function Studios({ kind, notify, guestLimited = false }: { kind: Kind; notify?: (m: string) => void; guestLimited?: boolean }) {
   if (kind === 'image') {
     return <ImageStudioConversation notify={notify} guestLimited={guestLimited} />;
+  }
+  if (kind === '3d') {
+    return <ThreeDStudio notify={notify} />;
   }
   return kind === 'voice' ? <VoiceStudio notify={notify ?? (() => undefined)} /> : <GenerativeStudio key={kind} kind={kind} notify={notify} guestLimited={guestLimited} />;
 }
