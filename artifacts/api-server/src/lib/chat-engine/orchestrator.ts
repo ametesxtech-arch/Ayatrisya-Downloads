@@ -556,9 +556,7 @@ export class ChatProviderOrchestrator {
         },
         activity: {
           state: "completed",
-          detail: result.fallbackUsed
-            ? `Response generated via ${result.provider} (${result.model}) fallback`
-            : `Response generated via ${result.provider} (${result.model})`,
+          detail: "Response generated",
           timestamp: Date.now(),
         },
         done: true,
