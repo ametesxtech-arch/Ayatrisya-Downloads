@@ -103,6 +103,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const syncingRef = useRef(false);
   const lastSyncFinishedAtRef = useRef(0);
   const autoDebounceRef = useRef<number | null>(null);
+  const autoContinueTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!uid || !user?.getIdToken) {
@@ -254,6 +255,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     }
     if (syncingRef.current) return;
 
+    if (autoContinueTimerRef.current) {
+      window.clearTimeout(autoContinueTimerRef.current);
+      autoContinueTimerRef.current = null;
+    }
+
     syncingRef.current = true;
     setStatus('syncing');
     try {
@@ -270,19 +276,32 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       setSyncMode(res.syncMode);
 
       if (res.status === 'partial') {
-        setPendingCount(res.counts.failedRecords + res.conflicts.length);
+        const remaining = res.counts.failedRecords + res.conflicts.length;
+        setPendingCount(remaining);
         setLastSyncAt(res.historyEntry.timestamp);
         setStatus('pending');
+        // Do not stop if failed records remain — automatically continue until completed
+        if (res.counts.failedRecords > 0) {
+          autoContinueTimerRef.current = window.setTimeout(() => {
+            void runBackgroundAutoSync();
+          }, 3_000);
+        }
       } else {
         setPendingCount(0);
         setLastSyncAt(res.historyEntry.timestamp);
         setStatus(res.conflicts.length > 0 ? 'pending' : 'synced');
       }
     } catch (err) {
-      // Safe background failure: preserve pending state and retry on next background cycle
+      // Safe background failure: preserve pending state and keep retrying until completed
       const msg = err instanceof Error ? err.message : 'Background sync deferred.';
       setLastError(msg);
-      setStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'pending');
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setStatus(isOffline ? 'offline' : 'pending');
+      if (!isOffline) {
+        autoContinueTimerRef.current = window.setTimeout(() => {
+          void runBackgroundAutoSync();
+        }, 4_000);
+      }
     } finally {
       syncingRef.current = false;
       lastSyncFinishedAtRef.current = Date.now();
@@ -345,6 +364,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('online', onOnlineAgain);
+      if (autoContinueTimerRef.current) {
+        window.clearTimeout(autoContinueTimerRef.current);
+        autoContinueTimerRef.current = null;
+      }
     };
   }, [uid, config.autoSyncEnabled, config.autoSyncConsentGiven, runBackgroundAutoSync]);
 
