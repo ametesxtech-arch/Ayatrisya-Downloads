@@ -126,21 +126,21 @@ export interface TransferProgress {
   syncMode?: SyncMode;
   state?: InitialSyncState;
   phase:
-    | 'idle'
-    | 'discovering'
-    | 'authenticating'
-    | 'preparing'
-    | 'comparing'
-    | 'encrypting'
-    | 'uploading'
-    | 'downloading'
-    | 'decrypting'
-    | 'migrating'
-    | 'applying'
-    | 'verifying'
-    | 'completed'
-    | 'partial'
-    | 'failed';
+  | 'idle'
+  | 'discovering'
+  | 'authenticating'
+  | 'preparing'
+  | 'comparing'
+  | 'encrypting'
+  | 'uploading'
+  | 'downloading'
+  | 'decrypting'
+  | 'migrating'
+  | 'applying'
+  | 'verifying'
+  | 'completed'
+  | 'partial'
+  | 'failed';
   bytesTransferred: number;
   totalBytes: number;
   currentItem?: string;

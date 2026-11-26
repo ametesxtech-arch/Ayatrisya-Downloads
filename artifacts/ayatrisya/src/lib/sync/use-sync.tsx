@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/integrations/firebase/AuthProvider';
 import { DEFAULT_API_BASE_URL } from '@/lib/api-config';
+import { repository } from '@/storage/repository';
 import {
   AyatrisyaSyncClient,
   defaultSyncConfig,
@@ -100,6 +101,8 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
   const clientRef = useRef<AyatrisyaSyncClient | null>(null);
   const syncingRef = useRef(false);
+  const lastSyncFinishedAtRef = useRef(0);
+  const autoDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!uid || !user?.getIdToken) {
@@ -234,22 +237,116 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         setStatus('failed');
       } finally {
         syncingRef.current = false;
+        lastSyncFinishedAtRef.current = Date.now();
         setProgress({ active: false, phase: 'idle', bytesTransferred: 0, totalBytes: 0 });
       }
     },
     [uid, config],
   );
 
-  // Auto-Sync loop (only runs when explicitly consented & enabled)
+  const runBackgroundAutoSync = useCallback(async () => {
+    const client = clientRef.current;
+    if (!client || !uid) return;
+    if (!config.autoSyncEnabled || !config.autoSyncConsentGiven) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setStatus('offline');
+      return;
+    }
+    if (syncingRef.current) return;
+
+    syncingRef.current = true;
+    setStatus('syncing');
+    try {
+      const res = await client.runSync({
+        mode: 'auto',
+        config,
+        onProgress: setProgress,
+      });
+      setDevices(res.devices);
+      setConflicts(res.conflicts);
+      setHistory(loadSyncHistory(uid));
+      setLastCounts(res.counts);
+      setSyncState(res.state);
+      setSyncMode(res.syncMode);
+
+      if (res.status === 'partial') {
+        setPendingCount(res.counts.failedRecords + res.conflicts.length);
+        setLastSyncAt(res.historyEntry.timestamp);
+        setStatus('pending');
+      } else {
+        setPendingCount(0);
+        setLastSyncAt(res.historyEntry.timestamp);
+        setStatus(res.conflicts.length > 0 ? 'pending' : 'synced');
+      }
+    } catch (err) {
+      // Safe background failure: preserve pending state and retry on next background cycle
+      const msg = err instanceof Error ? err.message : 'Background sync deferred.';
+      setLastError(msg);
+      setStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'pending');
+    } finally {
+      syncingRef.current = false;
+      lastSyncFinishedAtRef.current = Date.now();
+      setProgress({ active: false, phase: 'idle', bytesTransferred: 0, totalBytes: 0 });
+    }
+  }, [uid, config]);
+
+  // Subscribe to local repository mutations so pending changes are tracked & auto-synced safely
+  useEffect(() => {
+    if (!uid) return;
+    const unsubscribe = repository.subscribe(() => {
+      // Ignore notifications triggered by applyRemoteSyncRecord during an active sync
+      if (syncingRef.current || Date.now() - lastSyncFinishedAtRef.current < 300) {
+        return;
+      }
+      setPendingCount((c) => c + 1);
+      setStatus((prev) => (prev === 'offline' || prev === 'syncing' ? prev : 'pending'));
+      if (config.autoSyncEnabled && config.autoSyncConsentGiven) {
+        if (autoDebounceRef.current) window.clearTimeout(autoDebounceRef.current);
+        autoDebounceRef.current = window.setTimeout(() => {
+          void runBackgroundAutoSync();
+        }, 1200);
+      }
+    });
+    return () => {
+      unsubscribe();
+      if (autoDebounceRef.current) {
+        window.clearTimeout(autoDebounceRef.current);
+        autoDebounceRef.current = null;
+      }
+    };
+  }, [uid, config.autoSyncEnabled, config.autoSyncConsentGiven, runBackgroundAutoSync]);
+
+  // Continuous background Auto-Sync loop (server-mediated: works even when peer devices are offline/closed)
   useEffect(() => {
     if (!uid || !config.autoSyncEnabled || !config.autoSyncConsentGiven) return;
-    const onlinePeers = devices.filter(
-      (d) => d.online && d.deviceId !== getStoredDeviceCredentials(uid)?.deviceId,
-    );
-    if (pendingCount > 0 && onlinePeers.length > 0 && !syncingRef.current) {
-      void triggerManualSync();
-    }
-  }, [uid, config.autoSyncEnabled, config.autoSyncConsentGiven, devices, pendingCount, triggerManualSync]);
+
+    // Run an immediate background sync when Auto Sync is enabled or user signs in
+    void runBackgroundAutoSync();
+
+    const interval = window.setInterval(() => {
+      void runBackgroundAutoSync();
+    }, 20_000);
+
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void runBackgroundAutoSync();
+      }
+    };
+    const onOnlineAgain = () => {
+      void runBackgroundAutoSync();
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('online', onOnlineAgain);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('online', onOnlineAgain);
+    };
+  }, [uid, config.autoSyncEnabled, config.autoSyncConsentGiven, runBackgroundAutoSync]);
 
   const setAutoSyncEnabled = useCallback(
     (enabled: boolean) => {

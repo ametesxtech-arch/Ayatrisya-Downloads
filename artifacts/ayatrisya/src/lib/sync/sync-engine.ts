@@ -101,14 +101,14 @@ export function loadSyncConfig(uid: string): SyncConfig {
         },
       };
     }
-  } catch {}
+  } catch { }
   return defaultSyncConfig();
 }
 
 export function saveSyncConfig(uid: string, config: SyncConfig): void {
   try {
     localStorage.setItem(`${CONFIG_KEY_PREFIX}${uid}`, JSON.stringify(config));
-  } catch {}
+  } catch { }
 }
 
 export function loadSyncHistory(uid: string): SyncHistoryEntry[] {
@@ -118,7 +118,7 @@ export function loadSyncHistory(uid: string): SyncHistoryEntry[] {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
     }
-  } catch {}
+  } catch { }
   return [];
 }
 
@@ -126,7 +126,7 @@ function appendSyncHistory(uid: string, entry: SyncHistoryEntry): SyncHistoryEnt
   const next = [entry, ...loadSyncHistory(uid)].slice(0, 30);
   try {
     localStorage.setItem(`${HISTORY_KEY_PREFIX}${uid}`, JSON.stringify(next));
-  } catch {}
+  } catch { }
   return next;
 }
 
@@ -142,14 +142,14 @@ export function getStoredDeviceCredentials(uid: string): LocalDeviceCredentials 
   try {
     const raw = localStorage.getItem(`${DEVICE_KEY_PREFIX}${uid}`);
     if (raw) return JSON.parse(raw);
-  } catch {}
+  } catch { }
   return null;
 }
 
 function saveStoredDeviceCredentials(uid: string, creds: LocalDeviceCredentials): void {
   try {
     localStorage.setItem(`${DEVICE_KEY_PREFIX}${uid}`, JSON.stringify(creds));
-  } catch {}
+  } catch { }
 }
 
 export interface SyncAuthContext {
@@ -186,7 +186,7 @@ export function loadSyncCheckpoint(uid: string): SyncCheckpoint {
         };
       }
     }
-  } catch {}
+  } catch { }
   return {
     uid,
     backfillCompleted: false,
@@ -201,13 +201,13 @@ export function loadSyncCheckpoint(uid: string): SyncCheckpoint {
 export function saveSyncCheckpoint(uid: string, cp: SyncCheckpoint): void {
   try {
     localStorage.setItem(`${CHECKPOINT_KEY_PREFIX}${uid}`, JSON.stringify(cp));
-  } catch {}
+  } catch { }
 }
 
 export function clearSyncCheckpoint(uid: string): void {
   try {
     localStorage.removeItem(`${CHECKPOINT_KEY_PREFIX}${uid}`);
-  } catch {}
+  } catch { }
 }
 
 export function resolveLocalOwnerId(uid: string): string {
@@ -803,7 +803,7 @@ export class AyatrisyaSyncClient {
   async markOffline(): Promise<void> {
     try {
       await this.request('/api/sync/presence/offline', { method: 'POST', body: '{}' });
-    } catch {}
+    } catch { }
   }
 
   async listDevices(): Promise<SyncDevice[]> {

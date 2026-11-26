@@ -133,7 +133,7 @@ export class IntelligentMemoryContextManager {
       try {
         const proj = await this.repo.get<{ id: string; name: string }>("projects", options.projectId);
         if (proj) projectContext.projectName = proj.name;
-      } catch {}
+      } catch { }
       charsRemaining -= 150;
     }
 
@@ -699,7 +699,7 @@ export class IntelligentMemoryContextManager {
       const queue: CreateMemoryParams[] = JSON.parse(raw);
       queue.push(params);
       localStorage.setItem(RECOVERY_STORAGE_KEY, JSON.stringify(queue.slice(-20)));
-    } catch {}
+    } catch { }
   }
 
   /**

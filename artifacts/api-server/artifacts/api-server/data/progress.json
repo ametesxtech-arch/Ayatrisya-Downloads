@@ -178,7 +178,7 @@
     "markedForReview": {},
     "timeRemainingSeconds": 1800,
     "totalTimeSpentSeconds": 0,
-    "updatedAt": "2026-11-17T15:00:01.614Z"
+    "updatedAt": "2026-11-26T12:31:50.294Z"
   },
   "learner_42:activity_eval_test": {
     "assessmentId": "activity_eval_test",
@@ -192,6 +192,20 @@
     },
     "timeRemainingSeconds": 1600,
     "totalTimeSpentSeconds": 200,
-    "updatedAt": "2026-11-17T15:00:01.696Z"
+    "updatedAt": "2026-11-26T12:31:50.421Z"
+  },
+  "student_101:exam_1795696314988_guuyg": {
+    "assessmentId": "exam_1795696314988_guuyg",
+    "userId": "student_101",
+    "currentQuestionIndex": 1,
+    "answers": {
+      "q1": "b"
+    },
+    "markedForReview": {
+      "q2": true
+    },
+    "timeRemainingSeconds": 2400,
+    "totalTimeSpentSeconds": 300,
+    "updatedAt": "2026-11-26T12:31:55.041Z"
   }
 }
