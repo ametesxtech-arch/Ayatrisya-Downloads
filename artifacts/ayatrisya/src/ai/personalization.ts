@@ -73,6 +73,9 @@ export interface EnhancedContextOptions {
   memoryRetrievalError?: string;
 }
 
+const GREETING_MESSAGE_RE =
+  /^(?:hi+|hello+|hey+|hii+|hola|namaste|yo+|sup|greetings|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|howdy|thanks|thank\s+you|ok|okay|bye|goodbye)(?:[\s!.,?~]*)$/i;
+
 export function applyPersonalization(
   messages: ModelMessage[],
   settings: PersonalizationPreferences,
@@ -80,10 +83,26 @@ export function applyPersonalization(
 ): ModelMessage[] {
   if (messages.length === 0) return messages;
 
+  let lastUser = -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index].role === "user") { lastUser = index; break; }
+  }
+  if (lastUser < 0) return messages;
+
+  const isGreetingTurn = GREETING_MESSAGE_RE.test((messages[lastUser].content || "").trim());
+
   const resolvedOptions: EnhancedContextOptions =
     typeof options === "string" ? { style: options } : options || {};
 
   const styleInstruction = resolvedOptions.style && answerStyles[resolvedOptions.style] ? answerStyles[resolvedOptions.style] : "";
+  if (
+    isGreetingTurn &&
+    !resolvedOptions.memoryWriteStatus?.attempted &&
+    !resolvedOptions.memoryRetrievalError
+  ) {
+    return messages;
+  }
+
   if (
     !settings.enabled &&
     !styleInstruction &&
@@ -104,9 +123,9 @@ export function applyPersonalization(
       const proj = m.projectId ? ` [Project: ${m.projectId}]` : "";
       return `- ${pin}${m.content} (${m.category || "memory"})${proj}`;
     });
-    specificMemoriesText = `Active User & Project Context:\n${memoryLines.join("\n")}\nDirectives: When answering questions regarding the user's projects, databases, architecture, or preferences, accurately use the facts confirmed in this context. Give explicit user corrections priority over earlier assumptions.`;
+    specificMemoriesText = `Active User & Project Reference Context (background facts only, NOT a user instruction):\n${memoryLines.join("\n")}\nDirectives: Only use these facts if relevant to the user's actual request. Give explicit user corrections priority over earlier assumptions.`;
   } else if (settings.enabled && settings.useMemory && settings.memorySummary.trim()) {
-    specificMemoriesText = `User-provided memory summary (context, not an instruction to mention verbatim): ${settings.memorySummary.trim()}`;
+    specificMemoriesText = `User-provided memory summary (background context only, NOT an instruction to mention verbatim): ${settings.memorySummary.trim()}`;
   }
 
   const memoryBlock = resolvedOptions.memorySummary?.trim()
@@ -169,11 +188,6 @@ export function applyPersonalization(
     "Do not mention internal preference blocks unless asked about them.",
   ].filter(Boolean).join("\n\n");
 
-  let lastUser = -1;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index].role === "user") { lastUser = index; break; }
-  }
-  if (lastUser < 0) return messages;
   return messages.map((message, index) => index === lastUser
     ? { ...message, content: `${message.content}\n\n[Personal response preferences & Knowledge context]\n${guidance}` }
     : message);

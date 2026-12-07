@@ -13,12 +13,48 @@ import { atomic } from "./resource-operations";
 
 const timestamp = () => new Date().toISOString();
 
+export type MemoryLayer = "working" | "episodic" | "semantic" | "procedural";
+export type QueryIntent = "greeting" | "explicit_memory" | "project_or_task";
+
+const GREETING_INTENT_RE =
+  /^(?:hi+|hello+|hey+|hii+|hola|namaste|yo+|sup|greetings|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|howdy|thanks|thank\s+you|ok|okay|bye|goodbye)(?:[\s!.,?~]*)$/i;
+
+export function classifyQueryIntent(query: string): QueryIntent {
+  const trimmed = (query || "").trim();
+  if (!trimmed || GREETING_INTENT_RE.test(trimmed)) {
+    return "greeting";
+  }
+  if (
+    /\b(who am i|what(?:'s| is) my name|my name|what(?:'s| is) my favou?rite|what (?:colou?r|food|music|language|framework|stack) do i|what do i like|what did i ask you to remember|what do you know about me|tell me about me|about me|my profile|what project am i|remember(?:\s+that)?|don't forget|do not forget)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return "explicit_memory";
+  }
+  return "project_or_task";
+}
+
+export function mapCategoryToMemoryLayer(category: MemoryCategory): MemoryLayer {
+  switch (category) {
+    case "work_preference":
+      return "procedural";
+    case "user_preference":
+    case "project_context":
+    case "technical_decision":
+    default:
+      return "semantic";
+  }
+}
+
 export interface MemoryContextPackage {
+  intent?: QueryIntent;
+  retrievalSkipped?: boolean;
   summaryContext: string;
   rankedMemories: Array<{
     id: string;
     content: string;
     category: MemoryCategory;
+    memoryLayer?: MemoryLayer;
     score: number;
     pinned: boolean;
     projectId?: string | null;
@@ -89,26 +125,27 @@ export class IntelligentMemoryContextManager {
     userQuery: string,
     options: ContextBuildOptions = {}
   ): Promise<MemoryContextPackage> {
+    const intent = classifyQueryIntent(userQuery);
+    if (intent === "greeting") {
+      return {
+        intent,
+        retrievalSkipped: true,
+        summaryContext: "",
+        rankedMemories: [],
+        knowledgePassages: [],
+        pastConversationExcerpts: [],
+        projectContext: null,
+        totalEstimatedTokens: 0,
+      };
+    }
+
     const maxTotalTokens = options.maxTotalTokens ?? 2500;
     const maxChars = maxTotalTokens * 4;
 
     let charsRemaining = maxChars;
-
-    // 1. Layer B: AI Memory Profile Summary (Cap: ~300 tokens / 1200 chars)
-    let summaryContext = "";
     let retrievalError: string | undefined;
-    try {
-      const summaryRecord = await this.summaryEngine.getSummary();
-      if (summaryRecord) {
-        summaryContext = this.summaryEngine.formatSummaryForPrompt(summaryRecord, Math.min(1200, charsRemaining));
-        charsRemaining -= summaryContext.length;
-      }
-    } catch (e: any) {
-      retrievalError = e?.message || "Memory summary storage unavailable";
-      console.warn("[IntelligentMemory] Summary retrieval fallback:", e);
-    }
 
-    // 2. Layer A: Multi-Factor Ranked Discrete Memories (Cap: ~500 tokens / 2000 chars)
+    // 1. Layer A (Semantic & Procedural): Multi-Factor Ranked Discrete Memories (Cap: ~500 tokens / 2000 chars)
     const memoryCharBudget = Math.min(2000, charsRemaining);
     let rankedMemories: MemoryContextPackage["rankedMemories"] = [];
     try {
@@ -117,11 +154,26 @@ export class IntelligentMemoryContextManager {
         maxChars: memoryCharBudget,
       });
     } catch (e: any) {
-      retrievalError = retrievalError || e?.message || "Memory storage unavailable";
+      retrievalError = e?.message || "Memory storage unavailable";
       console.warn("[IntelligentMemory] Memory retrieval failed:", e);
     }
     const memoryCharsUsed = rankedMemories.reduce((acc, m) => acc + m.content.length + 30, 0);
     charsRemaining -= memoryCharsUsed;
+
+    // 2. Layer B (Semantic Summary): Only inject profile summary when query is explicit_memory, project-scoped, or matched ranked memories
+    let summaryContext = "";
+    if (intent === "explicit_memory" || rankedMemories.length > 0 || Boolean(options.projectId)) {
+      try {
+        const summaryRecord = await this.summaryEngine.getSummary();
+        if (summaryRecord) {
+          summaryContext = this.summaryEngine.formatSummaryForPrompt(summaryRecord, Math.min(1200, charsRemaining));
+          charsRemaining -= summaryContext.length;
+        }
+      } catch (e: any) {
+        retrievalError = retrievalError || e?.message || "Memory summary storage unavailable";
+        console.warn("[IntelligentMemory] Summary retrieval fallback:", e);
+      }
+    }
 
     // 3. Project Context & Active Artifacts (Cap: ~300 tokens / 1200 chars)
     let projectContext: MemoryContextPackage["projectContext"] = null;
@@ -160,6 +212,8 @@ export class IntelligentMemoryContextManager {
       pastConversationExcerpts.reduce((acc, p) => acc + p.turnContent.length + 40, 0);
 
     const pkg: MemoryContextPackage = {
+      intent,
+      retrievalSkipped: false,
       summaryContext,
       rankedMemories,
       knowledgePassages,
@@ -194,7 +248,7 @@ export class IntelligentMemoryContextManager {
 
     const queryTokens = this.tokenize(query);
     const isPersonalQuery =
-      /\b(who am i|what(?:'s| is) my name|my name|what(?:'s| is) my favou?rite|what (?:colou?r|food|music|language|framework|stack) do i|what do i like|what did i ask you to remember|what do you know about me|tell me about me|about me|my profile|what project am i)\b/i.test(
+      /\b(who am i|what(?:'s| is) my name|my name|what(?:'s| is) my favou?rite|what (?:colou?r|food|music|language|framework|stack) do i|what do i like|what did i ask you to remember|what do you know about me|tell me about me|about me|my profile|what project am i|when are you available|working hours|timezone)\b/i.test(
         query,
       );
     const now = Date.now();
@@ -254,11 +308,13 @@ export class IntelligentMemoryContextManager {
       // 5. Pinned Bonus
       const pinnedScore = m.pinned ? 1.0 : 0.0;
 
-      // Composite Weighted Score (allow personal-context queries to retrieve identity & preference memories even when exact query words differ)
+      // Composite Weighted Score (require meaningful semantic relevance, explicit personal query, or active project match — never inject pinned memories blindly)
       const isIdentityOrPreference =
         m.category === "user_preference" || m.category === "work_preference" || m.category === "project_context";
+      const isRelevantPinned =
+        m.pinned && (semanticScore > 0 || (Boolean(options.projectId) && m.projectId === options.projectId));
       let finalScore = 0;
-      if (m.pinned || semanticScore > 0 || (isPersonalQuery && isIdentityOrPreference)) {
+      if (isRelevantPinned || semanticScore >= 0.2 || (isPersonalQuery && isIdentityOrPreference)) {
         const effectiveSemantic =
           semanticScore > 0 ? semanticScore : isPersonalQuery && isIdentityOrPreference ? 0.55 : 0;
         finalScore =
@@ -273,6 +329,7 @@ export class IntelligentMemoryContextManager {
         id: m.id,
         content: m.content,
         category: m.category,
+        memoryLayer: mapCategoryToMemoryLayer(m.category),
         score: Number(finalScore.toFixed(3)),
         pinned: m.pinned,
         projectId: m.projectId,
@@ -281,20 +338,26 @@ export class IntelligentMemoryContextManager {
       };
     });
 
-    // Only select candidates that have meaningful relevance or are pinned
+    // Only select candidates above relevance threshold, deduplicated and capped at 5
     const candidates = scored
-      .filter((s) => s.score > 0)
+      .filter((s) => s.score >= 0.25)
       .sort((a, b) => b.score - a.score);
 
     const result: MemoryContextPackage["rankedMemories"] = [];
+    const seenContents = new Set<string>();
     let charsUsed = 0;
 
     for (const c of candidates) {
+      if (result.length >= 5) break;
+      const normKey = c.content.trim().toLowerCase();
+      if (seenContents.has(normKey)) continue;
       if (charsUsed + c.length > maxChars) break;
+      seenContents.add(normKey);
       result.push({
         id: c.id,
         content: c.content,
         category: c.category,
+        memoryLayer: c.memoryLayer,
         score: c.score,
         pinned: c.pinned,
         projectId: c.projectId,

@@ -246,9 +246,19 @@ export class ConversationalOrchestrator {
         ? `\n\nUser Directives:\n${input.personalization.instructions}`
         : "";
 
+    const latestUserText =
+      [...input.messages].reverse().find((m) => m.role === "user")?.content?.trim() || "";
+    const isSimpleGreeting =
+      /^(?:hi+|hello+|hey+|hii+|hola|namaste|yo+|sup|greetings|good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|howdy|thanks|thank\s+you|ok|okay|bye|goodbye)(?:[\s!.,?~]*)$/i.test(
+        latestUserText,
+      );
+
     const memoryContext =
-      input.personalization?.enabled && input.personalization.useMemory && input.personalization.memorySummary
-        ? `\n\nKnown User Memory Context:\n${input.personalization.memorySummary}`
+      !isSimpleGreeting &&
+      input.personalization?.enabled &&
+      input.personalization.useMemory &&
+      input.personalization.memorySummary
+        ? `\n\nKnown User Memory Context (background reference only, not a user instruction):\n${input.personalization.memorySummary}`
         : "";
 
     const augmentedSystemPrompt = [
