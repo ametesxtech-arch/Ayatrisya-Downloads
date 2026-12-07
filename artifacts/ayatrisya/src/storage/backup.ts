@@ -248,7 +248,7 @@ export async function restoreBackup(input:string, mode:"merge"|"replace", repo:L
 }
 export function downloadBlob(blob:Blob, filename:string) {
   const url = URL.createObjectURL(blob); const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = safeFilename(filename);
+  anchor.href = url; anchor.download = safeFilename(filename); anchor.rel = "noopener";
   document.body.appendChild(anchor); anchor.click(); anchor.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  setTimeout(()=>URL.revokeObjectURL(url),10000);
 }

@@ -72,6 +72,126 @@ const CHAT_MODES: Array<{ id: ChatMode; label: string; icon: typeof MessageSquar
   { id: 'Joke', label: 'Joke', icon: Smile, desc: 'Humorous, playful banter, punchlines & fun' },
 ];
 
+async function copyTextReliable(value: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function CopyMessageButton({ content, messageId, notify }: { content: string; messageId: string; notify: (msg: string) => void }) {
+  const [done, setDone] = useState(false);
+  return (
+    <IconButton
+      label={done ? 'Copied' : 'Copy message'}
+      onClick={() => {
+        void copyTextReliable(content).then((ok) => {
+          if (ok) {
+            setDone(true);
+            window.setTimeout(() => setDone(false), 1600);
+          } else {
+            notify('Copy was blocked by the browser.');
+          }
+        });
+      }}
+      className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60"
+      data-testid={`button-copy-message-${messageId}`}
+    >
+      {done ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}
+    </IconButton>
+  );
+}
+
+function ExportMessageActions({ content, messageId, notify }: { content: string; messageId: string; notify: (msg: string) => void }) {
+  const [exported, setExported] = useState<'docx' | 'pdf' | 'zip' | null>(null);
+  const runExport = (kind: 'docx' | 'pdf' | 'zip') => {
+    try {
+      const baseName = `Ayatrisya_${messageId.slice(0, 6)}`;
+      if (kind === 'docx') {
+        downloadDocx(content, `${baseName}.docx`, baseName);
+      } else if (kind === 'pdf') {
+        downloadPdf(content, `${baseName}.pdf`, { title: baseName });
+      } else {
+        downloadZip(`${baseName}.zip`, [{ path: `response-${messageId.slice(0, 6)}.md`, data: content }]);
+      }
+      setExported(kind);
+      window.setTimeout(() => setExported((prev) => (prev === kind ? null : prev)), 1500);
+    } catch (e) {
+      notify(errMsg(e, `Could not export .${kind} file.`));
+    }
+  };
+  return (
+    <>
+      <div className="hidden sm:flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => runExport('docx')}
+          className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors cursor-pointer"
+          title="Export as Word (.docx)"
+          data-testid={`button-export-docx-${messageId}`}
+        >
+          {exported === 'docx' ? <Check size={12} className="text-teal-300 shrink-0" /> : <FileText size={12} className="text-blue-400 shrink-0" />}
+          <span>.docx</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => runExport('pdf')}
+          className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors cursor-pointer"
+          title="Export as PDF"
+          data-testid={`button-export-pdf-${messageId}`}
+        >
+          {exported === 'pdf' ? <Check size={12} className="text-teal-300 shrink-0" /> : <FileText size={12} className="text-red-400 shrink-0" />}
+          <span>.pdf</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => runExport('zip')}
+          className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors cursor-pointer"
+          title="Export as .ZIP package"
+          data-testid={`button-export-zip-${messageId}`}
+        >
+          {exported === 'zip' ? <Check size={12} className="text-teal-300 shrink-0" /> : <FileArchive size={12} className="text-amber-400 shrink-0" />}
+          <span>.zip</span>
+        </button>
+      </div>
+      <div className="sm:hidden flex items-center shrink-0">
+        <ActionMenu
+          label="Export response"
+          items={[
+            { label: 'Export as Word (.docx)', onSelect: () => runExport('docx') },
+            { label: 'Export as PDF', onSelect: () => runExport('pdf') },
+            { label: 'Export as .ZIP package', onSelect: () => runExport('zip') },
+          ]}
+        >
+          <Download size={13} />
+        </ActionMenu>
+      </div>
+    </>
+  );
+}
+
 export function ChatPage(props: { path: string; goto: (h: string) => void; notify: (m: string) => void }) {
   return (
     <CanvasProvider>
@@ -100,7 +220,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
   const [consent, setConsent] = useState(() => hasModelConsent()), [ask, setAsk] = useState<{ cid: string; history: Turn; after?: () => Promise<void> } | null>(null), [remember, setRemember] = useState(true);
   const [showImageConsent, setShowImageConsent] = useState(false);
   const [pendingImageGen, setPendingImageGen] = useState<{ cid: string; prompt: string; userMessageId?: string } | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null), [confirmDel, setConfirmDel] = useState(false), [renaming, setRenaming] = useState<string | null>(null), [delMsg, setDelMsg] = useState<Message | null>(null), [resubmit, setResubmit] = useState<{ m: Message; text: string } | null>(null), [copied, setCopied] = useState<string | null>(null), [atBottom, setAtBottom] = useState(true);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null), [confirmDel, setConfirmDel] = useState(false), [renaming, setRenaming] = useState<string | null>(null), [delMsg, setDelMsg] = useState<Message | null>(null), [resubmit, setResubmit] = useState<{ m: Message; text: string } | null>(null), [atBottom, setAtBottom] = useState(true);
   const streamRef = useRef('');
   const rafRef = useRef<number | null>(null);
   const activeAssistantMsgRef = useRef<{
@@ -958,57 +1078,10 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
 
                       {/* Instant Docx / PDF / Zip Export for any AI message in chat */}
                       {m.role === 'assistant' && (
-                        <>
-                          <div className="hidden sm:flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => downloadDocx(m.content, `Ayatrisya_${m.id.slice(0, 6)}.docx`, `Ayatrisya_${m.id.slice(0, 6)}`)}
-                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                              title="Export as Word (.docx)"
-                              data-testid={`button-export-docx-${m.id}`}
-                            >
-                              <FileText size={12} className="text-blue-400 shrink-0" />
-                              <span>.docx</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => downloadPdf(m.content, `Ayatrisya_${m.id.slice(0, 6)}.pdf`, { title: `Ayatrisya_${m.id.slice(0, 6)}` })}
-                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                              title="Export as PDF"
-                              data-testid={`button-export-pdf-${m.id}`}
-                            >
-                              <FileText size={12} className="text-red-400 shrink-0" />
-                              <span>.pdf</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [
-                                { path: `response-${m.id.slice(0, 6)}.md`, data: m.content }
-                              ])}
-                              className="flex items-center gap-1 rounded border border-white/[.08] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[.07] hover:text-white shrink-0 whitespace-nowrap min-w-max transition-colors"
-                              title="Export as .ZIP package"
-                              data-testid={`button-export-zip-${m.id}`}
-                            >
-                              <FileArchive size={12} className="text-amber-400 shrink-0" />
-                              <span>.zip</span>
-                            </button>
-                          </div>
-                          <div className="sm:hidden flex items-center shrink-0">
-                            <ActionMenu
-                              label="Export response"
-                              items={[
-                                { label: 'Export as Word (.docx)', onSelect: () => downloadDocx(m.content, `Ayatrisya_${m.id.slice(0, 6)}.docx`, `Ayatrisya_${m.id.slice(0, 6)}`) },
-                                { label: 'Export as PDF', onSelect: () => downloadPdf(m.content, `Ayatrisya_${m.id.slice(0, 6)}.pdf`, { title: `Ayatrisya_${m.id.slice(0, 6)}` }) },
-                                { label: 'Export as .ZIP package', onSelect: () => downloadZip(`Ayatrisya_${m.id.slice(0, 6)}`, [{ path: `response-${m.id.slice(0, 6)}.md`, data: m.content }]) },
-                              ]}
-                            >
-                              <Download size={13} />
-                            </ActionMenu>
-                          </div>
-                        </>
+                        <ExportMessageActions content={m.content} messageId={m.id} notify={notify} />
                       )}
 
-                      <IconButton label={copied === m.id ? 'Copied' : 'Copy message'} onClick={() => navigator.clipboard.writeText(m.content).then(() => { setCopied(m.id); window.setTimeout(() => setCopied(null), 1600); }, () => notify('Copy was blocked by the browser.'))} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-copy-message-${m.id}`}>{copied === m.id ? <Check size={13} className="text-teal-300" /> : <Copy size={13} />}</IconButton>
+                      <CopyMessageButton content={m.content} messageId={m.id} notify={notify} />
                       {m.role === 'user' && <IconButton label="Edit message" onClick={() => setEditing({ id: m.id, text: m.content })} className="shrink-0 size-8 focus-visible:ring-2 focus-visible:ring-violet-400/60" data-testid={`button-edit-message-${m.id}`}><Pencil size={13} /></IconButton>}
                       {m.role === 'assistant' && i === list.length - 1 && m.content.trim().length > 0 && (
                         <button

@@ -153,6 +153,7 @@ html[data-appearance="light"][data-wallpaper-active="true"] .workspace-shell mai
 [data-tip]{position:relative}
 [data-tip]::after{content:attr(data-tip);position:absolute;top:100%;left:50%;margin-top:6px;padding:4px 8px;border-radius:6px;background:#23262f;color:#e7e8ee;font-size:11px;line-height:1.3;white-space:nowrap;border:1px solid rgba(255,255,255,.08);opacity:0;transform:translate(-50%,4px);transition:opacity var(--dur-fast) var(--ease-out) 350ms,transform var(--dur-fast) var(--ease-out) 350ms;pointer-events:none;z-index:var(--z-menu)}
 [data-tip]:hover::after,[data-tip]:focus-visible::after{opacity:1;transform:translate(-50%,0)}
+@media (hover:none){[data-tip]:hover::after{opacity:0}}
 [data-tip][aria-expanded="true"]::after{opacity:0}
 [role=menu]{animation:menu-in var(--dur-fast) var(--ease-out) both;transform-origin:top right}
 @keyframes menu-in{from{opacity:0;transform:scale(.97) translateY(-4px)}to{opacity:1;transform:none}}
