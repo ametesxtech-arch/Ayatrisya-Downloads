@@ -24,40 +24,60 @@ const authMessages = {
 
 const SYSTEM_PROFILES = [
   {
-    id: "ayatrisya-neural",
-    name: "Ayatrisya Neural",
+    id: "ayatrisya-aura",
+    name: "Ayatrisya Aura",
     gender: "female",
-    pitchHz: 175,
+    pitchHz: 180,
     language: "en",
-    style: "balanced",
+    style: "warm",
     isSystem: true,
-    description: "Warm, articulate, balanced timbre designed for general assistance and conversational flow.",
+    description: "Warm, natural conversational female voice with studio presence and smooth prosody.",
   },
   {
-    id: "ayatrisya-professional",
-    name: "Ayatrisya Professional",
+    id: "ayatrisya-orion",
+    name: "Ayatrisya Orion",
     gender: "male",
-    pitchHz: 115,
+    pitchHz: 110,
     language: "en",
     style: "professional",
     isSystem: true,
-    description: "Authoritative baritone timbre tailored for executive briefs, technical documentation, and code reviews.",
+    description: "Deep, authoritative studio baritone calibrated for executive briefs and technical clarity.",
   },
   {
-    id: "ayatrisya-expressive",
-    name: "Ayatrisya Expressive",
+    id: "ayatrisya-aria",
+    name: "Ayatrisya Aria",
     gender: "female",
-    pitchHz: 190,
+    pitchHz: 195,
     language: "en",
     style: "expressive",
     isSystem: true,
-    description: "Bright, energetic cadence designed for learning, presentations, and engaging interactions.",
+    description: "Bright, articulate, expressive voice crafted for interactive learning and storytelling.",
+  },
+  {
+    id: "ayatrisya-vega",
+    name: "Ayatrisya Vega",
+    gender: "male",
+    pitchHz: 128,
+    language: "en",
+    style: "calm",
+    isSystem: true,
+    description: "Calm, balanced studio male voice tuned for coding walkthroughs and multilingual speech.",
   },
 ];
 
+const VOICE_BASE_ENUM = z.enum([
+  "ayatrisya-aura",
+  "ayatrisya-orion",
+  "ayatrisya-aria",
+  "ayatrisya-vega",
+  "ayatrisya-neural",
+  "ayatrisya-professional",
+  "ayatrisya-expressive",
+]);
+
 const SynthesizeVoiceSchema = z.object({
   text: z.string().min(1, "Text is required for speech synthesis"),
-  voice: z.string().min(1).optional().default("ayatrisya-neural"),
+  voice: z.string().min(1).optional().default("ayatrisya-aura"),
   engine: z.enum(["auto", "ayatrisya-model", "neural-hd"]).optional().default("auto"),
   language: z.string().optional().default("en"),
   style: z.string().optional().default("balanced"),
@@ -68,7 +88,7 @@ const SynthesizeVoiceSchema = z.object({
 
 const CreateProfileSchema = z.object({
   name: z.string().min(2).max(60),
-  baseVoice: z.enum(["ayatrisya-neural", "ayatrisya-professional", "ayatrisya-expressive"]).optional().default("ayatrisya-neural"),
+  baseVoice: VOICE_BASE_ENUM.optional().default("ayatrisya-aura"),
   language: z.string().min(2).max(16).optional().default("en"),
   style: z.enum(["balanced", "warm", "professional", "expressive", "calm"]).optional().default("balanced"),
   speed: z.number().min(0.5).max(2.0).optional().default(1.0),
@@ -86,7 +106,7 @@ const CreateProfileSchema = z.object({
 
 const UpdateProfileSchema = z.object({
   name: z.string().min(2).max(60).optional(),
-  baseVoice: z.enum(["ayatrisya-neural", "ayatrisya-professional", "ayatrisya-expressive"]).optional(),
+  baseVoice: VOICE_BASE_ENUM.optional(),
   language: z.string().min(2).max(16).optional(),
   style: z.enum(["balanced", "warm", "professional", "expressive", "calm"]).optional(),
   speed: z.number().min(0.5).max(2.0).optional(),
@@ -97,7 +117,7 @@ const UpdateProfileSchema = z.object({
 // GET /api/voice/profiles - public discovery
 router.get("/voice/profiles", (_req: Request, res: Response) => {
   res.status(200).json({
-    defaultProfile: "ayatrisya-neural",
+    defaultProfile: "ayatrisya-aura",
     profiles: SYSTEM_PROFILES,
     customProfiles: [],
     supportedLanguages: ["English (Global & Indian)", "Hindi", "Odia"],
@@ -119,7 +139,7 @@ router.get("/voice/profiles/custom", async (req: Request, res: Response) => {
   const customProfiles = listUserVoiceProfiles(uid);
   const userDefault = customProfiles.find((p) => p.isDefault);
   res.status(200).json({
-    defaultProfile: userDefault?.id || "ayatrisya-neural",
+    defaultProfile: userDefault?.id || "ayatrisya-aura",
     customProfiles,
   });
 });

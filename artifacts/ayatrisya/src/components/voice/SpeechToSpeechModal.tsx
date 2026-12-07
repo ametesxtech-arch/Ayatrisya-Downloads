@@ -21,8 +21,6 @@ import {
   cleanTextForSpeech,
   createSpeechRecognizer,
   requestMicrophoneAccess,
-  speakText,
-  type SpeechPlayHandle,
   type SpeechRecognitionController,
 } from './voice-utils';
 import {
@@ -55,6 +53,13 @@ interface TranscriptEntry {
   text: string;
   isPartial?: boolean;
 }
+
+const STS_CUSTOM_VOICES = [
+  { id: 'ayatrisya-aura', label: 'Aura', tag: 'Warm' },
+  { id: 'ayatrisya-orion', label: 'Orion', tag: 'Baritone' },
+  { id: 'ayatrisya-aria', label: 'Aria', tag: 'Bright' },
+  { id: 'ayatrisya-vega', label: 'Vega', tag: 'Calm' },
+] as const;
 
 const STATE_LABELS: Record<StsState, { title: string; subtitle: string }> = {
   idle: { title: 'Ready', subtitle: 'Tap the orb or press Space to speak' },
@@ -102,7 +107,6 @@ export function SpeechToSpeechModal({
   );
 
   const recognizerRef = useRef<SpeechRecognitionController | null>(null);
-  const speechHandleRef = useRef<SpeechPlayHandle | null>(null);
   const audioPlayerRef = useRef<AudioChunkPlayer | null>(null);
   const transportRef = useRef<LiveVoiceTransport | null>(null);
   const activeTurnIdRef = useRef<number>(0);
@@ -135,10 +139,6 @@ export function SpeechToSpeechModal({
     if (recognizerRef.current) {
       recognizerRef.current.abort();
       recognizerRef.current = null;
-    }
-    if (speechHandleRef.current) {
-      speechHandleRef.current.stop();
-      speechHandleRef.current = null;
     }
     if (audioPlayerRef.current) {
       audioPlayerRef.current.stop();
@@ -452,18 +452,9 @@ export function SpeechToSpeechModal({
             finishSpeakingTurn();
           }
         } else {
-          setState('speaking');
           setIsPaused(false);
-          const handle = speakText(spokenClean, {
-            rate: 1.0,
-            onEnd: () => finishSpeakingTurn(),
-            onError: () => {
-              if (!isMountedRef.current) return;
-              setIsPaused(false);
-              setState('idle');
-            },
-          });
-          speechHandleRef.current = handle;
+          setErrorMessage('Cloud custom voice is waking up or temporarily unreachable. Tap Retry to speak with Ayatrisya.');
+          setState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'reconnecting' : 'error');
         }
       } catch (err: any) {
         if (!ac.signal.aborted && isMountedRef.current) {
@@ -477,10 +468,6 @@ export function SpeechToSpeechModal({
   );
 
   const startListening = useCallback(async () => {
-    if (speechHandleRef.current) {
-      speechHandleRef.current.stop();
-      speechHandleRef.current = null;
-    }
     if (audioPlayerRef.current) {
       audioPlayerRef.current.stop();
     }
@@ -548,10 +535,6 @@ export function SpeechToSpeechModal({
   }, [handleUserUtterance]);
 
   const handleInterrupt = useCallback(() => {
-    if (speechHandleRef.current) {
-      speechHandleRef.current.stop();
-      speechHandleRef.current = null;
-    }
     if (audioPlayerRef.current) {
       audioPlayerRef.current.stop();
     }
@@ -564,13 +547,13 @@ export function SpeechToSpeechModal({
   }, [startListening]);
 
   const togglePauseResume = useCallback(() => {
-    const handle = speechHandleRef.current;
-    if (!handle) return;
+    const player = audioPlayerRef.current;
+    if (!player) return;
     if (isPaused) {
-      handle.resume();
+      player.resume();
       setIsPaused(false);
     } else {
-      handle.pause();
+      player.pause();
       setIsPaused(true);
     }
   }, [isPaused]);
@@ -661,8 +644,26 @@ export function SpeechToSpeechModal({
         </header>
 
         {/* CENTER ORB & STATE DISPLAY */}
-        <div className="my-3 flex flex-col items-center justify-center">
+        <div className="relative my-3 flex flex-col items-center justify-center">
+          {/* Ambient state-reactive aura glow */}
           <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 size-64 rounded-full blur-3xl transition-all duration-700 ${
+              reducedMotion ? 'opacity-20' : 'animate-pulse'
+            } ${
+              state === 'listening'
+                ? 'bg-cyan-500/25 scale-110'
+                : state === 'speaking'
+                  ? 'bg-violet-500/30 scale-115'
+                  : state === 'thinking' || state === 'generating_speech'
+                    ? 'bg-fuchsia-500/25 scale-105'
+                    : state === 'error' || state === 'reconnecting'
+                      ? 'bg-amber-500/20 scale-95'
+                      : 'bg-indigo-500/15 scale-90'
+            }`}
+          />
+          <div
+            className="relative z-10"
             data-testid={
               state === 'idle'
                 ? 'button-sts-start-speaking'
@@ -685,15 +686,57 @@ export function SpeechToSpeechModal({
             />
           </div>
 
-          <div className="mt-2 text-center space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-white">
+          <div className="relative z-10 mt-2 text-center space-y-1.5">
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[.04] px-3 py-1 text-sm font-semibold text-white backdrop-blur-sm">
               {state === 'thinking' && <Sparkles size={14} className="text-violet-400 animate-spin" />}
               {(state === 'error' || state === 'reconnecting') && <AlertCircle size={14} className="text-amber-400" />}
+              {(state === 'listening' || state === 'speaking' || state === 'generating_speech') && !reducedMotion && (
+                <span className="inline-flex items-end gap-0.5 h-3.5" aria-hidden="true">
+                  {[0, 1, 2, 3, 4].map((bar) => (
+                    <span
+                      key={bar}
+                      className={`w-0.5 rounded-full ${
+                        state === 'listening' ? 'bg-cyan-400' : 'bg-violet-400'
+                      } animate-pulse`}
+                      style={{
+                        height: `${45 + ((bar * 37) % 55)}%`,
+                        animationDelay: `${bar * 120}ms`,
+                        animationDuration: '680ms',
+                      }}
+                    />
+                  ))}
+                </span>
+              )}
               <span>{labelInfo.title}</span>
             </div>
             <p className="text-xs text-slate-400">
               {errorMessage && (state === 'error' || state === 'reconnecting') ? errorMessage : labelInfo.subtitle}
             </p>
+
+            {/* Quick 4-Custom-Voice Selector Pills */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1" role="group" aria-label="Ayatrisya custom voice selector">
+              {STS_CUSTOM_VOICES.map((v) => {
+                const active = selectedVoice === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedVoice(v.id);
+                      setSelectedVoiceProfileId(v.id);
+                    }}
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all cursor-pointer border ${
+                      active
+                        ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
+                        : 'border-white/10 bg-white/[.03] text-slate-400 hover:bg-white/[.08] hover:text-slate-200'
+                    }`}
+                    title={`Switch to ${v.label} (${v.tag})`}
+                  >
+                    {v.label} <span className="opacity-65">· {v.tag}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {(state === 'error' || state === 'reconnecting') && (

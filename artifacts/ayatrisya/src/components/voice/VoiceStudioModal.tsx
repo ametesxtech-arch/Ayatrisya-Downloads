@@ -49,7 +49,7 @@ export function VoiceStudioModal({ onSelectVoice, onClose }: VoiceStudioModalPro
   // New custom profile form state
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newBaseVoice, setNewBaseVoice] = useState<'ayatrisya-neural' | 'ayatrisya-professional' | 'ayatrisya-expressive'>('ayatrisya-neural');
+  const [newBaseVoice, setNewBaseVoice] = useState<'ayatrisya-aura' | 'ayatrisya-orion' | 'ayatrisya-aria' | 'ayatrisya-vega'>('ayatrisya-aura');
   const [newLanguage, setNewLanguage] = useState('en');
   const [newStyle, setNewStyle] = useState<'balanced' | 'warm' | 'professional' | 'expressive' | 'calm'>('balanced');
   const [newSpeed, setNewSpeed] = useState(1.0);
@@ -324,9 +324,10 @@ export function VoiceStudioModal({ onSelectVoice, onClose }: VoiceStudioModalPro
                       onChange={(e) => setNewBaseVoice(e.target.value as any)}
                       className="w-full rounded-lg border border-white/10 bg-[#12131c] px-2.5 py-1.5 text-xs"
                     >
-                      <option value="ayatrisya-neural">Ayatrisya Neural</option>
-                      <option value="ayatrisya-professional">Ayatrisya Professional</option>
-                      <option value="ayatrisya-expressive">Ayatrisya Expressive</option>
+                      <option value="ayatrisya-aura">Ayatrisya Aura (Warm Female)</option>
+                      <option value="ayatrisya-orion">Ayatrisya Orion (Deep Baritone)</option>
+                      <option value="ayatrisya-aria">Ayatrisya Aria (Bright Expressive)</option>
+                      <option value="ayatrisya-vega">Ayatrisya Vega (Calm Studio Male)</option>
                     </select>
                   </div>
                   <div>

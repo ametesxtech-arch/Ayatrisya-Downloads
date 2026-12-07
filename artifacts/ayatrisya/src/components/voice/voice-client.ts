@@ -11,11 +11,20 @@ export interface SystemVoiceProfile {
   description: string;
 }
 
+export type AyatrisyaBaseVoiceId =
+  | 'ayatrisya-aura'
+  | 'ayatrisya-orion'
+  | 'ayatrisya-aria'
+  | 'ayatrisya-vega'
+  | 'ayatrisya-neural'
+  | 'ayatrisya-professional'
+  | 'ayatrisya-expressive';
+
 export interface CustomVoiceProfile {
   id: string;
   ownerUid: string;
   name: string;
-  baseVoice: 'ayatrisya-neural' | 'ayatrisya-professional' | 'ayatrisya-expressive';
+  baseVoice: AyatrisyaBaseVoiceId;
   language: string;
   style: 'balanced' | 'warm' | 'professional' | 'expressive' | 'calm';
   speed: number;
@@ -71,17 +80,29 @@ export interface TtsStreamChunk {
 
 const SELECTED_VOICE_KEY = 'ayatrisya.voice.selectedProfile';
 
+const LEGACY_VOICE_ALIASES: Record<string, string> = {
+  'ayatrisya-neural': 'ayatrisya-aura',
+  'ayatrisya-professional': 'ayatrisya-orion',
+  'ayatrisya-expressive': 'ayatrisya-aria',
+};
+
+export function normalizeVoiceProfileId(profileId?: string | null): string {
+  const raw = (profileId || '').trim();
+  if (!raw) return 'ayatrisya-aura';
+  return LEGACY_VOICE_ALIASES[raw] || raw;
+}
+
 export function getSelectedVoiceProfileId(): string {
   try {
-    return localStorage.getItem(SELECTED_VOICE_KEY) || 'ayatrisya-neural';
+    return normalizeVoiceProfileId(localStorage.getItem(SELECTED_VOICE_KEY));
   } catch {
-    return 'ayatrisya-neural';
+    return 'ayatrisya-aura';
   }
 }
 
 export function setSelectedVoiceProfileId(profileId: string): void {
   try {
-    localStorage.setItem(SELECTED_VOICE_KEY, profileId);
+    localStorage.setItem(SELECTED_VOICE_KEY, normalizeVoiceProfileId(profileId));
   } catch {
     // Ignore storage errors
   }
@@ -110,7 +131,7 @@ export async function fetchVoiceStatus(): Promise<VoiceStatusResponse> {
 
 export async function createCustomVoiceProfile(payload: {
   name: string;
-  baseVoice?: 'ayatrisya-neural' | 'ayatrisya-professional' | 'ayatrisya-expressive';
+  baseVoice?: AyatrisyaBaseVoiceId;
   language?: string;
   style?: 'balanced' | 'warm' | 'professional' | 'expressive' | 'calm';
   speed?: number;

@@ -6,11 +6,28 @@ import { validateAudioBuffer } from "../audio-validator";
 import { normalizePhoneticsForSpeech } from "./phonetic-normalizer";
 import { synthesizeEnhancedSpeechWav, type VoicePersona } from "./voice-synthesizer";
 
+export type CustomBaseVoiceId =
+  | "ayatrisya-aura"
+  | "ayatrisya-orion"
+  | "ayatrisya-aria"
+  | "ayatrisya-vega"
+  | VoicePersona;
+
+const CANONICAL_VOICE_MAP: Record<string, "ayatrisya-aura" | "ayatrisya-orion" | "ayatrisya-aria" | "ayatrisya-vega"> = {
+  "ayatrisya-aura": "ayatrisya-aura",
+  "ayatrisya-orion": "ayatrisya-orion",
+  "ayatrisya-aria": "ayatrisya-aria",
+  "ayatrisya-vega": "ayatrisya-vega",
+  "ayatrisya-neural": "ayatrisya-aura",
+  "ayatrisya-professional": "ayatrisya-orion",
+  "ayatrisya-expressive": "ayatrisya-aria",
+};
+
 export interface CustomVoiceProfile {
   id: string;
   ownerUid: string;
   name: string;
-  baseVoice: VoicePersona;
+  baseVoice: CustomBaseVoiceId;
   language: string;
   style: "balanced" | "warm" | "professional" | "expressive" | "calm";
   speed: number;
@@ -303,8 +320,7 @@ export async function synthesizeWithGateway(req: GatewayTtsRequest): Promise<Gat
         if (TTS_API_KEY) headers["Authorization"] = `Bearer ${TTS_API_KEY}`;
 
         if (cloudEndpoint.includes(".hf.space")) {
-          const voiceStyle =
-            resolvedVoice === "ayatrisya-professional" ? "male" : resolvedVoice === "ayatrisya-expressive" ? "female" : "balanced";
+          const voiceStyle = CANONICAL_VOICE_MAP[resolvedVoice] || "ayatrisya-aura";
           const hfRes = await synthesizeSpeechWithMetaViaHf(
             { spaceUrl: cloudEndpoint, readToken: TTS_API_KEY || undefined },
             {
@@ -434,7 +450,7 @@ export function createUserVoiceProfile(
   uid: string,
   input: {
     name: string;
-    baseVoice?: VoicePersona;
+    baseVoice?: CustomBaseVoiceId;
     language?: string;
     style?: CustomVoiceProfile["style"];
     speed?: number;

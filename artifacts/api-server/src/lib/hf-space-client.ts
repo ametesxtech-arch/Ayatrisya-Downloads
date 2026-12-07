@@ -359,7 +359,7 @@ export async function discoverHfCapabilities(config: HfSpaceConfig): Promise<HfC
 
 export interface HfSpeechSynthesisPayload {
   text: string;
-  voice?: "balanced" | "female" | "male";
+  voice?: string;
   speed?: number;
   language?: string;
   engine?: "auto" | "ayatrisya-model" | "neural";

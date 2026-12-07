@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { getSelectedVoiceProfileId, streamServerTts } from './voice-client';
-import { AudioChunkPlayer, cleanTextForSpeech, speakText, type SpeechPlayHandle } from './voice-utils';
+import { AudioChunkPlayer, cleanTextForSpeech } from './voice-utils';
 
 interface MessageTtsButtonProps {
   content: string;
@@ -14,14 +14,12 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
   const [rate, setRate] = useState(1.0);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
 
-  const handleRef = useRef<SpeechPlayHandle | null>(null);
   const playerRef = useRef<AudioChunkPlayer | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      handleRef.current?.stop();
       playerRef.current?.dispose();
     };
   }, []);
@@ -29,8 +27,6 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
   const stopAll = () => {
     abortRef.current?.abort();
     abortRef.current = null;
-    handleRef.current?.stop();
-    handleRef.current = null;
     playerRef.current?.stop();
     setIsPlaying(false);
     setIsPaused(false);
@@ -85,23 +81,8 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
       }
     } catch {
       if (ac.signal.aborted) return;
-      // Fallback to browser SpeechSynthesis if offline or server unavailable
-      const handle = speakText(cleaned, {
-        rate: targetRate,
-        onStart: () => {
-          setIsPlaying(true);
-          setIsPaused(false);
-        },
-        onEnd: () => {
-          setIsPlaying(false);
-          setIsPaused(false);
-        },
-        onError: () => {
-          setIsPlaying(false);
-          setIsPaused(false);
-        },
-      });
-      handleRef.current = handle;
+      setIsPlaying(false);
+      setIsPaused(false);
     }
   };
 
@@ -109,11 +90,9 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
     if (isPlaying) {
       if (isPaused) {
         playerRef.current?.resume();
-        handleRef.current?.resume();
         setIsPaused(false);
       } else {
         playerRef.current?.pause();
-        handleRef.current?.pause();
         setIsPaused(true);
       }
       return;
@@ -125,9 +104,6 @@ export function MessageTtsButton({ content, messageId }: MessageTtsButtonProps) 
     setRate(newRate);
     setShowSpeedMenu(false);
     playerRef.current?.setRate(newRate);
-    if (isPlaying && handleRef.current) {
-      void startPlayback(newRate);
-    }
   };
 
   return (

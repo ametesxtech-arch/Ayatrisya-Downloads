@@ -9,7 +9,9 @@ import math
 import os
 import tempfile
 import threading
+import asyncio
 import wave
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
@@ -206,55 +208,78 @@ else:
 # ---------------------------------------------------------------------------
 # Neural Voice Synthesis Engine
 # ---------------------------------------------------------------------------
-def synthesize_neural_voice(text: str, voice_style: str = "balanced", speed: float = 1.0) -> str:
-    """Synthesizes text into 16kHz PCM WAV audio file and returns its path."""
-    clean_text = (text or "").strip()
-    if not clean_text:
-        clean_text = "Ayatrisya voice synthesis active."
 
-    sample_rate = 16000
-    # Estimate total speech duration (~0.06s per character with speed scaling)
-    duration_sec = max(0.8, min(30.0, (len(clean_text) * 0.055) / max(0.5, speed)))
-    total_samples = int(duration_sec * sample_rate)
-    time_axis = np.linspace(0, duration_sec, total_samples, endpoint=False)
+from pronunciation import normalize_tts_text
+from voice_model import load_voice_model
+from voice_profiles import (
+    AYATRISYA_VOICES,
+    apply_voice_mastering,
+    resolve_voice_profile,
+    select_neural_backbone,
+)
 
-    base_f0 = 155.0 if voice_style == "female" else 110.0
-    f0_contour = base_f0 + 12.0 * np.sin(2.0 * np.pi * 1.8 * time_axis) + 6.0 * np.cos(2.0 * np.pi * 3.4 * time_axis)
-    phase = 2.0 * np.pi * np.cumsum(f0_contour / sample_rate)
+_voice_model = None
+try:
+    _voice_model, _ = load_voice_model(str(Path(__file__).resolve().parent / "ayatrisya-voice-v1.pt"), device="cpu")
+    logger.info("Loaded AyatrisyaVoiceTransformer checkpoint on CPU.")
+except Exception as _vm_err:
+    logger.warning(f"AyatrisyaVoiceTransformer load skipped: {_vm_err}")
 
-    # Multi-harmonic voice synthesis
-    h1 = np.sin(phase)
-    h2 = 0.5 * np.sin(2.0 * phase)
-    h3 = 0.25 * np.sin(3.0 * phase)
-    h4 = 0.12 * np.sin(4.0 * phase)
-    h5 = 0.06 * np.sin(5.0 * phase)
-    waveform = h1 + h2 + h3 + h4 + h5
+async def _edge_tts_wav_async(spoken_text: str, voice_style: str = "ayatrisya-aura", speed: float = 1.0, language: str = "en") -> tuple[bytes, str]:
+    import edge_tts, av, soundfile as sf
+    profile = resolve_voice_profile(voice_style)
+    voice_name = select_neural_backbone(profile, language)
+    diff = int(round((max(0.5, min(2.0, speed)) - 1.0) * 50)) + profile.rate_offset_pct
+    diff = max(-45, min(50, diff))
+    rate_str = f"{diff:+d}%"
+    pitch_str = f"{profile.pitch_offset_hz:+d}Hz"
+    comm = edge_tts.Communicate(spoken_text, voice_name, rate=rate_str, pitch=pitch_str)
+    chunks = []
+    async for c in comm.stream():
+        if c["type"] == "audio":
+            chunks.append(c["data"])
+    if not chunks:
+        raise RuntimeError("Empty neural TTS stream")
+    container = av.open(io.BytesIO(b"".join(chunks)))
+    stream = container.streams.audio[0]
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+    frames = [r.to_ndarray() for p in container.demux(stream) for f in p.decode() for r in resampler.resample(f)]
+    pcm = np.concatenate(frames, axis=1).squeeze()
+    pcm = apply_voice_mastering(pcm, 24000, profile)
+    buf = io.BytesIO()
+    sf.write(buf, pcm, 24000, format="WAV", subtype="PCM_16")
+    return buf.getvalue(), profile.id
 
-    # Syllabic envelope modulation
-    syllable_rate = 4.2 * speed
-    syllable_mod = 0.65 + 0.35 * np.abs(np.sin(2.0 * np.pi * syllable_rate * time_axis))
-    
-    # Attack & decay smoothing
-    envelope = np.ones(total_samples, dtype=np.float32)
-    attack = min(total_samples // 10, 800)
-    decay = min(total_samples // 10, 1600)
-    if attack > 0:
-        envelope[:attack] = np.linspace(0.05, 1.0, attack)
-    if decay > 0:
-        envelope[-decay:] = np.linspace(1.0, 0.0, decay)
+def synthesize_neural_voice(text: str, voice_style: str = "balanced", speed: float = 1.0, language: str = "en", engine: str = "auto") -> str:
+    """Synthesizes text into PCM WAV audio file using Official Pronunciation + Cloud TTS."""
+    path, _ = synthesize_neural_voice_with_meta(text, voice_style=voice_style, speed=speed, language=language, engine=engine)
+    return path
 
-    audio = waveform * syllable_mod * envelope * 0.7
-    audio = np.clip(audio, -1.0, 1.0)
-    pcm_bytes = (audio * 32767.0).astype(np.int16).tobytes()
 
+def synthesize_neural_voice_with_meta(text: str, voice_style: str = "ayatrisya-aura", speed: float = 1.0, language: str = "en", engine: str = "auto") -> tuple[str, str]:
+    """Synthesizes text into PCM WAV audio file and returns (path, actual_engine_name)."""
+    clean_text = (text or "").strip() or "Ayatrisya voice synthesis active."
+    spoken_text = normalize_tts_text(clean_text, language) or clean_text
+    profile = resolve_voice_profile(voice_style)
+    if engine == "ayatrisya-model":
+        if _voice_model is None:
+            raise RuntimeError("AyatrisyaVoiceTransformer checkpoint is not loaded.")
+        wav_bytes = _voice_model.synthesize_wav(spoken_text, voice_style=profile.id, speed=speed)
+        actual_engine = f"ayatrisya-voice-v1:{profile.id}"
+    else:
+        try:
+            wav_bytes, resolved_id = asyncio.run(_edge_tts_wav_async(spoken_text, profile.id, speed, language))
+            actual_engine = f"ayatrisya-custom-{resolved_id}"
+        except Exception:
+            if _voice_model is not None and engine != "neural":
+                wav_bytes = _voice_model.synthesize_wav(spoken_text, voice_style=profile.id, speed=speed)
+                actual_engine = f"ayatrisya-voice-v1-fallback:{profile.id}"
+            else:
+                raise
     temp_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-    with wave.open(temp_file.name, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_bytes)
-
-    return temp_file.name
+    temp_file.write(wav_bytes)
+    temp_file.close()
+    return temp_file.name, actual_engine
 
 
 # ---------------------------------------------------------------------------
@@ -327,8 +352,10 @@ def api_synthesize_speech(payload_json: str) -> str:
         text = data.get("text", "") if isinstance(data, dict) else str(data)
         voice = data.get("voice", "balanced") if isinstance(data, dict) else "balanced"
         speed = float(data.get("speed", 1.0)) if isinstance(data, dict) else 1.0
+        language = data.get("language", "en") if isinstance(data, dict) else "en"
+        engine = data.get("engine", "auto") if isinstance(data, dict) else "auto"
 
-        wav_path = synthesize_neural_voice(text, voice_style=voice, speed=speed)
+        wav_path, actual_engine = synthesize_neural_voice_with_meta(text, voice_style=voice, speed=speed, language=language, engine=engine)
         with open(wav_path, "rb") as f:
             wav_bytes = f.read()
 
@@ -337,7 +364,8 @@ def api_synthesize_speech(payload_json: str) -> str:
         return json.dumps({
             "mimeType": "audio/wav",
             "dataBase64": b64,
-            "sampleRate": 16000,
+            "sampleRate": 16000 if actual_engine.startswith("ayatrisya-voice-v1") else 24000,
+            "engine": actual_engine,
             "bytes": len(wav_bytes),
         })
     except Exception as err:
@@ -432,11 +460,11 @@ with gr.Blocks(title="Ayatrisya Multi-Modal Model Server") as demo:
         )
 
     with gr.Tab("Ayatrisya Voice Studio"):
-        gr.Markdown("### Neural Text-To-Speech (TTS)")
+        gr.Markdown("### Neural Text-To-Speech (TTS) — 4 Custom Ayatrisya Voices")
         tts_text = gr.Textbox(label="Text to Synthesize", value="Welcome to Ayatrisya AI, your intelligent conversational workspace.", lines=2)
-        voice_opt = gr.Radio(choices=["balanced", "female", "male"], value="balanced", label="Voice Style")
+        voice_opt = gr.Radio(choices=list(AYATRISYA_VOICES.keys()), value="ayatrisya-aura", label="Custom Voice Profile")
         speed_slider = gr.Slider(minimum=0.5, maximum=2.0, value=1.0, step=0.1, label="Speech Speed")
-        tts_audio_out = gr.Audio(label="Synthesized Speech Audio (16kHz WAV)", type="filepath")
+        tts_audio_out = gr.Audio(label="Synthesized Speech Audio (24kHz WAV)", type="filepath")
         tts_btn = gr.Button("Synthesize Speech", variant="primary")
         tts_btn.click(
             fn=synthesize_neural_voice,
@@ -478,65 +506,5 @@ with gr.Blocks(title="Ayatrisya Multi-Modal Model Server") as demo:
 
 demo.queue()
 
-# ---------------------------------------------------------------------------
-# Direct REST API Gateway Endpoints (FastAPI Mount)
-# ---------------------------------------------------------------------------
-try:
-    from fastapi import FastAPI, Request
-    from fastapi.responses import JSONResponse
-
-    fastapi_app = FastAPI(
-        title="Ayatrisya Multi-Modal Model Server",
-        description="Dedicated serverless intelligence and multi-modal inference engine for Ayatrisya AI",
-        version="1.1.0",
-    )
-
-    def verify_request_token(req: Request) -> bool:
-        secret = os.getenv("AYATRISYA_MODEL_API_KEY", "").strip()
-        if not secret:
-            return True
-        auth = req.headers.get("authorization", "")
-        if auth.startswith("Bearer "):
-            token = auth[7:].strip()
-            if token == secret:
-                return True
-        return False
-
-    @fastapi_app.get("/health")
-    def api_health():
-        res = health_check()
-        return JSONResponse(content=json.loads(res))
-
-    @fastapi_app.get("/capabilities")
-    def api_capabilities(req: Request):
-        if not verify_request_token(req):
-            return JSONResponse(status_code=401, content={"error": "Unauthorized: Invalid model API key."})
-        res = capabilities()
-        return JSONResponse(content=json.loads(res))
-
-    @fastapi_app.post("/chat")
-    async def api_chat(req: Request):
-        if not verify_request_token(req):
-            return JSONResponse(status_code=401, content={"error": "Unauthorized: Invalid model API key."})
-        try:
-            body = await req.json()
-            res_str = chat_predict(body)
-            parsed = json.loads(res_str)
-            if "error" in parsed:
-                return JSONResponse(status_code=400, content=parsed)
-            return JSONResponse(content=parsed)
-        except Exception as e:
-            return JSONResponse(status_code=400, content={"error": str(e)})
-
-    app = gr.mount_gradio_app(fastapi_app, demo, path="/")
-except Exception as mount_err:
-    logger.warning(f"Could not mount FastAPI wrapper; falling back to standalone Gradio: {mount_err}")
-    app = demo
-
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", 7860))
-    try:
-        import uvicorn
-        uvicorn.run(app, host="0.0.0.0", port=port)
-    except Exception:
-        demo.launch(server_name="0.0.0.0", server_port=port)
+    demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", 7860)))

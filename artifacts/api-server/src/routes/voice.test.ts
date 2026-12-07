@@ -22,12 +22,18 @@ describe("Voice Intelligence & Speech Synthesis API", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("GET /api/voice/profiles returns neural personas and multilingual capability publicly", async () => {
+  it("GET /api/voice/profiles returns 4 custom neural personas and multilingual capability publicly", async () => {
     const res = await fetch(`${baseUrl}/api/voice/profiles`);
     expect(res.status).toBe(200);
     const data = (await res.json()) as any;
-    expect(data.defaultProfile).toBe("ayatrisya-neural");
-    expect(data.profiles.length).toBe(3);
+    expect(data.defaultProfile).toBe("ayatrisya-aura");
+    expect(data.profiles.length).toBe(4);
+    expect(data.profiles.map((p: any) => p.id)).toEqual([
+      "ayatrisya-aura",
+      "ayatrisya-orion",
+      "ayatrisya-aria",
+      "ayatrisya-vega",
+    ]);
     expect(data.supportedLanguages).toContain("Hindi");
     expect(data.supportedLanguages).toContain("Odia");
   });
