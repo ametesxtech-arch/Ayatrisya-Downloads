@@ -78,7 +78,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [devices, setDevices] = useState<SyncDevice[]>([]);
   const [status, setStatus] = useState<SyncStatusState>(() =>
-    typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'synced',
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'local_only',
   );
   const [pendingCount, setPendingCount] = useState(0);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
@@ -108,25 +108,38 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const lastFocusSyncAtRef = useRef(0);
   const retryAttemptRef = useRef(0);
   const pendingCountRef = useRef(0);
+  const lastSyncAtRef = useRef<number | null>(null);
   const autoDebounceRef = useRef<number | null>(null);
   const autoContinueTimerRef = useRef<number | null>(null);
 
   pendingCountRef.current = pendingCount;
+  lastSyncAtRef.current = lastSyncAt;
 
   useEffect(() => {
     if (!uid || !user?.getIdToken) {
       clientRef.current = null;
       setDevices([]);
       setPendingCount(0);
-      setStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'paused');
+      setLastSyncAt(null);
+      setStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'local_only');
       return;
     }
     setConfig(loadSyncConfig(uid));
-    setHistory(loadSyncHistory(uid));
+    const hist = loadSyncHistory(uid);
+    setHistory(hist);
+    const lastSuccess = hist.find((h) => h.status === 'success');
+    const initialLastSyncAt = lastSuccess ? lastSuccess.timestamp : null;
+    setLastSyncAt(initialLastSyncAt);
     const persistedOutbox = loadSyncOutbox(uid);
     setPendingCount(persistedOutbox.length);
-    if (persistedOutbox.length > 0 && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setStatus('offline');
+    } else if (persistedOutbox.length > 0) {
       setStatus('pending');
+    } else if (initialLastSyncAt !== null) {
+      setStatus('synced');
+    } else {
+      setStatus('local_only');
     }
     clientRef.current = new AyatrisyaSyncClient({
       uid,
@@ -156,7 +169,15 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       setDeviceKeyFingerprint(kp.fingerprint);
       setDevices(hb.devices);
       if (!syncingRef.current) {
-        setStatus((prev) => (prev === 'offline' ? (pendingCountRef.current > 0 ? 'pending' : 'synced') : prev));
+        setStatus((prev) =>
+          prev === 'offline'
+            ? pendingCountRef.current > 0
+              ? 'pending'
+              : lastSyncAtRef.current !== null
+                ? 'synced'
+                : 'local_only'
+            : prev,
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Presence check failed.';
@@ -176,7 +197,13 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     }, 35_000);
 
     const onOnline = () => {
-      setStatus(pendingCountRef.current > 0 ? 'pending' : 'synced');
+      setStatus(
+        pendingCountRef.current > 0
+          ? 'pending'
+          : lastSyncAtRef.current !== null
+            ? 'synced'
+            : 'local_only',
+      );
       void refreshDevices();
     };
     const onOffline = () => {
@@ -419,9 +446,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       setConfig(next);
       saveSyncConfig(uid, next);
       if (!enabled) {
-        setStatus(pendingCount > 0 ? 'pending' : 'paused');
+        setStatus(pendingCount > 0 ? 'pending' : lastSyncAtRef.current !== null ? 'paused' : 'local_only');
       } else {
-        setStatus(pendingCount > 0 ? 'pending' : 'synced');
+        setStatus(pendingCount > 0 ? 'pending' : lastSyncAtRef.current !== null ? 'synced' : 'local_only');
       }
     },
     [uid, config, pendingCount],

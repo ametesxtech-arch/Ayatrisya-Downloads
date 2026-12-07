@@ -409,7 +409,7 @@ function WorkspaceContent() {
             <select aria-label="Chat mode" value={prefs.mode} onChange={(e) => void save({ mode: e.target.value as ChatMode })} className="hidden max-w-[84px] rounded-md border border-white/[.08] bg-[#171920] px-2 py-2 text-[11px] text-slate-200 lg:block sm:max-w-none sm:px-3">
               <option>Normal</option><option>Savage</option><option>Joke</option>
             </select>
-            <span role="status" className={cx('hidden rounded-md border px-2 py-1.5 text-[10px] lg:block', selectedCap?.available ? 'border-teal-300/30 text-teal-300 bg-teal-400/[.06]' : 'border-amber-400/30 text-amber-300 bg-amber-400/[.06]')}>
+            <span role="status" className={cx('hidden rounded-md border px-2 py-1.5 text-[10px] xl:block', selectedCap?.available ? 'border-teal-300/30 text-teal-300 bg-teal-400/[.06]' : 'border-amber-400/30 text-amber-300 bg-amber-400/[.06]')}>
               {selectedCap?.available ? `${modelNames[prefs.model]} · Ready` : `${modelNames[prefs.model]} · Unavailable`}
             </span>
             <SyncTopBarButton />

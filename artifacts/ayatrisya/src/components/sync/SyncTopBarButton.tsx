@@ -4,12 +4,13 @@ import { useSync } from '@/lib/sync/use-sync';
 import type { SyncStatusState } from '@/lib/sync/sync-types';
 
 const STATUS_META: Record<SyncStatusState, { label: string; color: string }> = {
+  local_only: { label: 'Local only', color: 'border-slate-400/25 bg-white/[.04] text-slate-300' },
   synced: { label: 'Synced', color: 'border-emerald-400/25 bg-emerald-400/[.07] text-emerald-300' },
-  pending: { label: 'Changes pending', color: 'border-amber-400/30 bg-amber-400/[.08] text-amber-200' },
+  pending: { label: 'Pending changes', color: 'border-amber-400/30 bg-amber-400/[.08] text-amber-200' },
   waiting: { label: 'Waiting for devices', color: 'border-sky-400/30 bg-sky-400/[.08] text-sky-200' },
-  syncing: { label: 'Synchronizing', color: 'border-violet-400/35 bg-violet-500/15 text-violet-200' },
+  syncing: { label: 'Syncing', color: 'border-violet-400/35 bg-violet-500/15 text-violet-200' },
   paused: { label: 'Paused', color: 'border-slate-400/25 bg-white/[.04] text-slate-300' },
-  failed: { label: 'Failed', color: 'border-rose-400/35 bg-rose-500/15 text-rose-200' },
+  failed: { label: 'Sync failed', color: 'border-rose-400/35 bg-rose-500/15 text-rose-200' },
   offline: { label: 'Offline', color: 'border-slate-500/30 bg-slate-500/10 text-slate-400' },
 };
 

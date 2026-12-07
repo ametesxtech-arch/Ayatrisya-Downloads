@@ -549,11 +549,13 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       retryRef.current = null;
     } catch (e) {
       const rawMessage = e instanceof Error ? e.message : String(e || '');
+      const isAuthErr = /401|403|expired|sign in|unauthorized/i.test(rawMessage);
+      const isTimeoutErr = /timeout|timed out|abort/i.test(rawMessage) && !ac.signal.aborted;
       const reason = ac.signal.aborted
         ? 'cancelled'
         : /429|rate.?limit|quota/i.test(rawMessage)
           ? 'rate_limit'
-          : /network|fetch|offline|timeout/i.test(rawMessage)
+          : isTimeoutErr || /network|fetch|offline/i.test(rawMessage)
             ? 'network'
             : 'error';
       setStopReason(reason);
@@ -582,11 +584,15 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
       const errorMessage =
         reason === 'cancelled'
           ? 'Generation stopped. Partial response preserved.'
-          : reason === 'rate_limit'
-            ? 'Provider rate limit or quota reached. Wait briefly before retrying.'
-            : reason === 'network'
-              ? 'Network connection interrupted. Partial response preserved if received.'
-              : errMsg(e, 'The model request failed.');
+          : isAuthErr
+            ? 'Authentication session expired. Please sign in again to continue.'
+            : isTimeoutErr
+              ? 'Model request timed out. Your message is saved — tap Retry when ready.'
+              : reason === 'rate_limit'
+                ? 'Provider rate limit or quota reached. Wait briefly before retrying.'
+                : reason === 'network'
+                  ? 'Network connection interrupted. Partial response preserved if received.'
+                  : errMsg(e, 'The model request failed.');
       activityMachine.dispatchActivity({
         state: reason === 'cancelled' ? 'cancelled' : 'failed',
         detail: errorMessage,

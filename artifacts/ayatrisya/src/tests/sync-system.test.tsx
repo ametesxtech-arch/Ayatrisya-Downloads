@@ -107,7 +107,7 @@ describe('Ayatrisya Sync — Client E2EE, Key Recovery, Secret Scrubbing & UI', 
       </SyncProvider>,
     );
     expect(html).toContain('button-topbar-sync');
-    expect(html).toContain('Synced');
+    expect(html).toContain('Local only');
     expect(html).toContain('Ayatrisya Sync Manual (23 Chapters)');
   });
 

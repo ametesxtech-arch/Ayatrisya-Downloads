@@ -14,6 +14,7 @@ export const SYNC_CATEGORIES: Array<{ id: SyncCategory; label: string; descripti
 ];
 
 export type SyncStatusState =
+  | 'local_only'
   | 'synced'
   | 'pending'
   | 'waiting'

@@ -98,8 +98,10 @@ export function WorkspaceHome({
   displayName, projects, conversations, items, stats, loading, error, modelAvailable, sections, density,
   onAction, onOpenProject, onOpenConversation, onOpenItem, onToggleSection, onChangeDensity, onRetry,
 }: WorkspaceHomeProps) {
-  const recentProjects = useMemo(() => projects.filter((p) => !p.archived).slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4), [projects]);
-  const recentConversations = useMemo(() => conversations.filter((c) => !c.archived).slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5), [conversations]);
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const activeConversations = useMemo(() => conversations.filter((c) => !c.archived), [conversations]);
+  const recentProjects = useMemo(() => activeProjects.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4), [activeProjects]);
+  const recentConversations = useMemo(() => activeConversations.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5), [activeConversations]);
   const recentItems = useMemo(() => items.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5), [items]);
   const compact = density === 'compact';
 
@@ -192,9 +194,9 @@ export function WorkspaceHome({
           <div className="rounded-xl border border-white/[.07] bg-[#14161d]/65 p-5 text-xs text-slate-500">Saved sections will appear here after the local workspace becomes available.</div>
         ) : (
           <div className={`grid ${compact ? 'gap-4 md:grid-cols-2 lg:grid-cols-[1.1fr_.9fr]' : 'gap-6 md:grid-cols-2 lg:grid-cols-[1.05fr_.95fr]'}`}>
-            <div className="space-y-7">
+            <div className="min-w-0 space-y-7">
               <section aria-labelledby="section-recent-projects">
-                <SectionHeading title="Recent projects" count={recentProjects.length} open={sections.projects} onToggle={() => onToggleSection('projects')} action={<button type="button" onClick={() => onAction('new-project')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200"><Plus size={13} />New</button>} />
+                <SectionHeading title="Recent projects" count={stats ? stats.projects : activeProjects.length} open={sections.projects} onToggle={() => onToggleSection('projects')} action={<button type="button" onClick={() => onAction('new-project')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200"><Plus size={13} />New</button>} />
                 {sections.projects && (recentProjects.length ? <div className="stagger grid gap-2 sm:grid-cols-2">
                   {recentProjects.map((project) => <button key={project.id} type="button" onClick={() => onOpenProject(project.id)} className={`group relative flex flex-col justify-between overflow-hidden rounded-xl border border-white/[.075] bg-[#15171e]/85 p-4 text-left hover:border-white/[.15] hover:bg-[#191b24] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 ${compact ? 'min-h-[102px]' : 'min-h-[122px]'}`}>
                     <span aria-hidden className={`absolute inset-y-0 left-0 w-[2px] ${project.color === 'cyan' ? 'bg-cyan-200/70' : project.color === 'rose' ? 'bg-rose-300/70' : project.color === 'amber' ? 'bg-amber-200/70' : project.color === 'emerald' ? 'bg-emerald-200/70' : 'bg-violet-300/75'}`} />
@@ -215,7 +217,7 @@ export function WorkspaceHome({
               </section>
 
               <section aria-labelledby="section-recent-conversations">
-                <SectionHeading title="Recent conversations" count={recentConversations.length} open={sections.conversations} onToggle={() => onToggleSection('conversations')} action={<button type="button" onClick={() => onAction('new-chat')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200"><Plus size={13} />New</button>} />
+                <SectionHeading title="Recent conversations" count={stats ? stats.conversations : activeConversations.length} open={sections.conversations} onToggle={() => onToggleSection('conversations')} action={<button type="button" onClick={() => onAction('new-chat')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200"><Plus size={13} />New</button>} />
                 {sections.conversations && (recentConversations.length ? <div className="stagger divide-y divide-white/[.055] rounded-xl border border-white/[.07] bg-[#15171e]/75">
                   {recentConversations.map((conversation) => <button key={conversation.id} type="button" onClick={() => onOpenConversation(conversation.id)} className={`group flex w-full items-center gap-3 px-3.5 text-left hover:bg-white/[.035] focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-violet-300 ${compact ? 'min-h-12' : 'min-h-[58px]'}`}>
                     <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-violet-300/[.065] text-violet-200/80"><MessageSquare size={14} /></span>
@@ -228,9 +230,9 @@ export function WorkspaceHome({
               </section>
             </div>
 
-            <div className="space-y-7">
+            <div className="min-w-0 space-y-7">
               <section aria-labelledby="section-recently-updated">
-                <SectionHeading title="Recently updated" count={recentItems.length} open={sections.items} onToggle={() => onToggleSection('items')} action={<button type="button" onClick={() => onAction('library')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200">Library <ArrowRight size={12} /></button>} />
+                <SectionHeading title="Recently updated" count={stats ? stats.items : recentItems.length} open={sections.items} onToggle={() => onToggleSection('items')} action={<button type="button" onClick={() => onAction('library')} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-[11px] text-slate-400 hover:bg-white/[.05] hover:text-slate-200">Library <ArrowRight size={12} /></button>} />
                 {sections.items && (recentItems.length ? <div className="stagger divide-y divide-white/[.055] rounded-xl border border-white/[.07] bg-[#15171e]/75">
                   {recentItems.map((item) => {
                     const Icon = kindIcon[item.kind];
