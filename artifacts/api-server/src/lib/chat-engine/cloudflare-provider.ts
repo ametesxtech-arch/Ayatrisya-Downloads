@@ -5,6 +5,7 @@ import type { ChatGenerationRequest, StreamChunkHandler } from "./types";
 
 export class CloudflareChatProvider {
   static readonly MODEL_ID = "@cf/meta/llama-3.1-8b-instruct";
+  static readonly REASONING_MODEL_ID = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b";
   private timeoutMs: number;
 
   constructor(timeoutMs = 45_000) {
@@ -76,7 +77,11 @@ Guidelines:
       })),
     ];
 
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${CloudflareChatProvider.MODEL_ID}`;
+    const selectedModel =
+      request.model === "v2-best"
+        ? CloudflareChatProvider.REASONING_MODEL_ID
+        : CloudflareChatProvider.MODEL_ID;
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${selectedModel}`;
 
     const res = await fetch(endpoint, {
       method: "POST",

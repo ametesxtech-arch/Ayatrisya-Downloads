@@ -6,8 +6,13 @@ import type { ChatGenerationRequest, StreamChunkHandler } from "./types";
 export class GeminiChatProvider {
   static readonly CANDIDATE_MODELS = [
     "gemini-flash-lite-latest",
-    "gemini-3.5-flash",
+    "gemini-2.5-flash",
     "gemini-flash-latest",
+  ];
+  static readonly REASONING_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
   ];
 
   private timeoutMs: number;
@@ -228,7 +233,12 @@ ${augmentedSystemPrompt || ""}`;
     let lastError = "";
     let lastStatus = 503;
 
-    for (const modelId of GeminiChatProvider.CANDIDATE_MODELS) {
+    const modelsToTry =
+      request.model === "v2-best"
+        ? GeminiChatProvider.REASONING_MODELS
+        : GeminiChatProvider.CANDIDATE_MODELS;
+
+    for (const modelId of modelsToTry) {
       let emittedMidStream = false;
       let fullOutput = "";
       try {
