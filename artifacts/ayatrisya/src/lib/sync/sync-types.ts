@@ -97,11 +97,25 @@ export interface SyncCheckpoint {
   backfillCompleted: boolean;
   lastBackfillAt?: number;
   lastIncrementalSyncAt?: number;
+  lastServerSeq?: number;
+  objectVersions?: Record<string, number>;
+  objectHashes?: Record<string, string>;
   pushedObjectKeys: string[];
   pulledObjectKeys: string[];
   uploadedBlobHashes: Record<string, { uploadId?: string; contentHash?: string; completed: boolean }>;
   verifiedBlobHashes: string[];
   legacyMigrationFailures: Array<{ store: string; id: string; reason: string }>;
+}
+
+export interface SyncOutboxOperation {
+  opId: string;
+  key: string; // `${category}:${objectId}` or `local:pending`
+  category?: SyncCategory;
+  objectId?: string;
+  createdAt: number;
+  attempts: number;
+  nextRetryAt: number;
+  lastError?: string;
 }
 
 export interface SyncHistoryEntry {

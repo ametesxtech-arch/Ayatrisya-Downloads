@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -69,6 +70,7 @@ export interface SyncObjectRecord {
   category: SyncCategory;
   objectId: string;
   version: number;
+  seq: number;
   updatedAt: number;
   deleted: boolean;
   deletedAt?: number;
@@ -130,6 +132,7 @@ export interface SyncAuditEvent {
 
 interface SyncStoreSchema {
   version: 1;
+  nextSeq?: number;
   devices: Record<string, SyncDeviceRecord>; // `${uid}:${deviceId}`
   objects: Record<string, SyncObjectRecord>; // `${uid}:${category}:${objectId}`
   blobs: Record<string, StoredBlobRecord>; // `${uid}:${contentHash}`
@@ -137,6 +140,7 @@ interface SyncStoreSchema {
   conflicts: Record<string, SyncConflictRecord>; // conflictId
   keyTransfers: Record<string, EncryptedKeyTransferEnvelope>; // `${uid}:${targetDeviceId}`
   usedNonces: Record<string, number>; // `${uid}:${nonce}` -> expiresAt
+  usedOpIds?: Record<string, { category: SyncCategory; objectId: string; version: number; contentHash: string; expiresAt: number }>;
   auditLogs: SyncAuditEvent[];
 }
 
@@ -228,8 +232,20 @@ function mergeConversationPayloads(remotePayload: unknown, localPayload: unknown
 
 export class SyncStore {
   private filePath: string;
+  private emitter = new EventEmitter();
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistInFlight: Promise<void> | null = null;
+  private persistQueued = false;
+  private nextSeq = 1;
+
+  // Secondary in-memory indexes for O(k_user) lookups instead of O(N_total) scans
+  private devicesByUid = new Map<string, Set<string>>();
+  private objectsByUid = new Map<string, Set<string>>();
+  private conflictsByUid = new Map<string, Set<string>>();
+
   private data: SyncStoreSchema = {
     version: 1,
+    nextSeq: 1,
     devices: {},
     objects: {},
     blobs: {},
@@ -237,10 +253,12 @@ export class SyncStore {
     conflicts: {},
     keyTransfers: {},
     usedNonces: {},
+    usedOpIds: {},
     auditLogs: [],
   };
 
   constructor(customPath?: string) {
+    this.emitter.setMaxListeners(200);
     const dataDir = customPath ? path.dirname(customPath) : path.resolve(process.cwd(), "data");
     if (!fs.existsSync(dataDir)) {
       try {
@@ -251,6 +269,86 @@ export class SyncStore {
     this.load();
   }
 
+  subscribeUid(uid: string, listener: (event: { type: string; sourceDeviceId?: string; latestSeq: number; timestamp: number }) => void): () => void {
+    const channel = `uid:${uid}`;
+    this.emitter.on(channel, listener);
+    return () => {
+      this.emitter.off(channel, listener);
+    };
+  }
+
+  private emitUidEvent(uid: string, type: string, sourceDeviceId?: string): void {
+    this.emitter.emit(`uid:${uid}`, {
+      type,
+      sourceDeviceId,
+      latestSeq: this.nextSeq - 1,
+      timestamp: Date.now(),
+    });
+  }
+
+  private rebuildIndexes(): void {
+    this.devicesByUid.clear();
+    this.objectsByUid.clear();
+    this.conflictsByUid.clear();
+    let maxSeq = this.data.nextSeq ? Number(this.data.nextSeq) - 1 : 0;
+
+    for (const [key, dev] of Object.entries(this.data.devices)) {
+      let set = this.devicesByUid.get(dev.uid);
+      if (!set) {
+        set = new Set();
+        this.devicesByUid.set(dev.uid, set);
+      }
+      set.add(key);
+    }
+    for (const [key, obj] of Object.entries(this.data.objects)) {
+      if (typeof obj.seq !== "number") obj.seq = ++maxSeq;
+      if (obj.seq > maxSeq) maxSeq = obj.seq;
+      let set = this.objectsByUid.get(obj.uid);
+      if (!set) {
+        set = new Set();
+        this.objectsByUid.set(obj.uid, set);
+      }
+      set.add(key);
+    }
+    for (const [key, c] of Object.entries(this.data.conflicts)) {
+      let set = this.conflictsByUid.get(c.uid);
+      if (!set) {
+        set = new Set();
+        this.conflictsByUid.set(c.uid, set);
+      }
+      set.add(key);
+    }
+    this.nextSeq = Math.max(1, maxSeq + 1);
+    this.data.nextSeq = this.nextSeq;
+  }
+
+  private indexDevice(key: string, uid: string): void {
+    let set = this.devicesByUid.get(uid);
+    if (!set) {
+      set = new Set();
+      this.devicesByUid.set(uid, set);
+    }
+    set.add(key);
+  }
+
+  private indexObject(key: string, uid: string): void {
+    let set = this.objectsByUid.get(uid);
+    if (!set) {
+      set = new Set();
+      this.objectsByUid.set(uid, set);
+    }
+    set.add(key);
+  }
+
+  private indexConflict(key: string, uid: string): void {
+    let set = this.conflictsByUid.get(uid);
+    if (!set) {
+      set = new Set();
+      this.conflictsByUid.set(uid, set);
+    }
+    set.add(key);
+  }
+
   private load(): void {
     try {
       if (fs.existsSync(this.filePath)) {
@@ -259,6 +357,7 @@ export class SyncStore {
         if (parsed && typeof parsed === "object") {
           this.data = {
             version: 1,
+            nextSeq: typeof parsed.nextSeq === "number" ? parsed.nextSeq : 1,
             devices: parsed.devices || {},
             objects: parsed.objects || {},
             blobs: parsed.blobs || {},
@@ -266,19 +365,69 @@ export class SyncStore {
             conflicts: parsed.conflicts || {},
             keyTransfers: parsed.keyTransfers || {},
             usedNonces: parsed.usedNonces || {},
+            usedOpIds: parsed.usedOpIds || {},
             auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           };
         }
       }
     } catch {}
+    this.rebuildIndexes();
   }
 
-  private persist(): void {
-    try {
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data), "utf8");
-      fs.renameSync(tmp, this.filePath);
-    } catch {}
+  private async writeSnapshotAsync(): Promise<void> {
+    if (this.persistInFlight) {
+      this.persistQueued = true;
+      return this.persistInFlight;
+    }
+    this.data.nextSeq = this.nextSeq;
+    const payload = JSON.stringify(this.data);
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    this.persistInFlight = (async () => {
+      try {
+        await fs.promises.writeFile(tmp, payload, "utf8");
+        await fs.promises.rename(tmp, this.filePath);
+      } catch {
+      } finally {
+        this.persistInFlight = null;
+        if (this.persistQueued) {
+          this.persistQueued = false;
+          void this.writeSnapshotAsync();
+        }
+      }
+    })();
+    return this.persistInFlight;
+  }
+
+  private persist(immediate = false): void {
+    this.data.nextSeq = this.nextSeq;
+    if (immediate) {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer);
+        this.persistTimer = null;
+      }
+      try {
+        const tmp = `${this.filePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(this.data), "utf8");
+        fs.renameSync(tmp, this.filePath);
+      } catch {}
+      return;
+    }
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.writeSnapshotAsync();
+    }, 100);
+    if (typeof (this.persistTimer as any)?.unref === "function") {
+      (this.persistTimer as any).unref();
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    await this.writeSnapshotAsync();
   }
 
   private logAudit(uid: string, deviceId: string, action: string, detail: string): void {
@@ -333,8 +482,9 @@ export class SyncStore {
     };
 
     this.data.devices[key] = record;
+    this.indexDevice(key, params.uid);
     this.logAudit(params.uid, params.deviceId, "device_enrolled", `Enrolled "${record.deviceName}" (${record.os})`);
-    this.persist();
+    this.persist(true);
     return { device: this.toPublicDevice(record, now), deviceToken };
   }
 
@@ -379,10 +529,14 @@ export class SyncStore {
   }
 
   listDevices(uid: string, now = Date.now()): PublicDeviceView[] {
-    return Object.values(this.data.devices)
-      .filter((d) => d.uid === uid)
-      .map((d) => this.toPublicDevice(d, now))
-      .sort((a, b) => Number(b.online) - Number(a.online) || b.lastHeartbeatAt - a.lastHeartbeatAt);
+    const keys = this.devicesByUid.get(uid);
+    if (!keys || keys.size === 0) return [];
+    const list: PublicDeviceView[] = [];
+    for (const key of keys) {
+      const d = this.data.devices[key];
+      if (d) list.push(this.toPublicDevice(d, now));
+    }
+    return list.sort((a, b) => Number(b.online) - Number(a.online) || b.lastHeartbeatAt - a.lastHeartbeatAt);
   }
 
   renameDevice(uid: string, targetDeviceId: string, newName: string): PublicDeviceView | null {
@@ -411,6 +565,7 @@ export class SyncStore {
     if (!device) return false;
     if (remove) {
       delete this.data.devices[key];
+      this.devicesByUid.get(uid)?.delete(key);
       this.logAudit(uid, targetDeviceId, "device_removed", `Removed device "${device.deviceName}"`);
     } else {
       device.enrollmentStatus = "revoked";
@@ -419,7 +574,8 @@ export class SyncStore {
       device.syncInProgress = false;
       this.logAudit(uid, targetDeviceId, "device_revoked", `Revoked device "${device.deviceName}"`);
     }
-    this.persist();
+    this.persist(true);
+    this.emitUidEvent(uid, "device_revoked", targetDeviceId);
     return true;
   }
 
@@ -435,11 +591,35 @@ export class SyncStore {
     return true;
   }
 
-  getManifest(uid: string, categories?: SyncCategory[]): Array<Omit<SyncObjectRecord, "payload">> {
+  getLatestSeq(uid: string): number {
+    const keys = this.objectsByUid.get(uid);
+    if (!keys || keys.size === 0) return 0;
+    let latest = 0;
+    for (const key of keys) {
+      const obj = this.data.objects[key];
+      if (obj && obj.seq > latest) latest = obj.seq;
+    }
+    return latest;
+  }
+
+  getManifest(
+    uid: string,
+    categories?: SyncCategory[],
+    sinceSeq?: number,
+  ): Array<Omit<SyncObjectRecord, "payload">> {
     const allowed = categories ? new Set(categories) : null;
-    return Object.values(this.data.objects)
-      .filter((o) => o.uid === uid && (!allowed || allowed.has(o.category)))
-      .map(({ payload: _p, ...meta }) => meta);
+    const keys = this.objectsByUid.get(uid);
+    if (!keys || keys.size === 0) return [];
+    const out: Array<Omit<SyncObjectRecord, "payload">> = [];
+    for (const key of keys) {
+      const o = this.data.objects[key];
+      if (!o) continue;
+      if (allowed && !allowed.has(o.category)) continue;
+      if (typeof sinceSeq === "number" && sinceSeq >= 0 && o.seq <= sinceSeq) continue;
+      const { payload: _p, ...meta } = o;
+      out.push(meta);
+    }
+    return out;
   }
 
   pullObjects(uid: string, keys: Array<{ category: SyncCategory; objectId: string }>): SyncObjectRecord[] {
@@ -455,6 +635,7 @@ export class SyncStore {
     uid: string;
     deviceId: string;
     changes: Array<{
+      opId?: string;
       category: SyncCategory;
       objectId: string;
       baseVersion: number;
@@ -466,16 +647,40 @@ export class SyncStore {
       payload: unknown;
     }>;
   }): {
-    applied: Array<{ category: SyncCategory; objectId: string; version: number; contentHash: string }>;
+    applied: Array<{ category: SyncCategory; objectId: string; version: number; seq: number; contentHash: string; opId?: string }>;
     conflicts: SyncConflictRecord[];
     rejectedSecrets: string[];
+    latestSeq: number;
   } {
-    const applied: Array<{ category: SyncCategory; objectId: string; version: number; contentHash: string }> = [];
+    const applied: Array<{ category: SyncCategory; objectId: string; version: number; seq: number; contentHash: string; opId?: string }> = [];
     const conflicts: SyncConflictRecord[] = [];
     const rejectedSecrets: string[] = [];
     const now = Date.now();
+    if (!this.data.usedOpIds) this.data.usedOpIds = {};
+
+    // Prune expired opIds periodically
+    for (const [opKey, entry] of Object.entries(this.data.usedOpIds)) {
+      if (entry.expiresAt < now) delete this.data.usedOpIds[opKey];
+    }
 
     for (const ch of params.changes) {
+      if (ch.opId) {
+        const opKey = `${params.uid}:${params.deviceId}:${ch.opId}`;
+        const prevOp = this.data.usedOpIds[opKey];
+        if (prevOp) {
+          const existingObj = this.data.objects[`${params.uid}:${prevOp.category}:${prevOp.objectId}`];
+          applied.push({
+            category: prevOp.category,
+            objectId: prevOp.objectId,
+            version: existingObj?.version ?? prevOp.version,
+            seq: existingObj?.seq ?? 0,
+            contentHash: prevOp.contentHash,
+            opId: ch.opId,
+          });
+          continue;
+        }
+      }
+
       if (!ch.encrypted && containsSensitiveSecretKey(ch.payload)) {
         rejectedSecrets.push(`${ch.category}:${ch.objectId}`);
         continue;
@@ -486,11 +691,22 @@ export class SyncStore {
 
       // Idempotent duplicate push
       if (existing && existing.contentHash === ch.contentHash && existing.deleted === Boolean(ch.deleted)) {
+        if (ch.opId) {
+          this.data.usedOpIds[`${params.uid}:${params.deviceId}:${ch.opId}`] = {
+            category: ch.category,
+            objectId: ch.objectId,
+            version: existing.version,
+            contentHash: existing.contentHash,
+            expiresAt: now + 24 * 60 * 60 * 1000,
+          };
+        }
         applied.push({
           category: ch.category,
           objectId: ch.objectId,
           version: existing.version,
+          seq: existing.seq,
           contentHash: existing.contentHash,
+          opId: ch.opId,
         });
         continue;
       }
@@ -502,11 +718,13 @@ export class SyncStore {
           const merged = mergeConversationPayloads(existing.payload, ch.payload);
           const mergedHash = sha256Hex(JSON.stringify(merged));
           const nextVersion = existing.version + 1;
+          const nextObjSeq = this.nextSeq++;
           this.data.objects[key] = {
             uid: params.uid,
             category: ch.category,
             objectId: ch.objectId,
             version: nextVersion,
+            seq: nextObjSeq,
             updatedAt: Math.max(now, ch.updatedAt),
             deleted: false,
             contentHash: mergedHash,
@@ -514,7 +732,17 @@ export class SyncStore {
             encrypted: false,
             payload: merged,
           };
-          applied.push({ category: ch.category, objectId: ch.objectId, version: nextVersion, contentHash: mergedHash });
+          this.indexObject(key, params.uid);
+          if (ch.opId) {
+            this.data.usedOpIds[`${params.uid}:${params.deviceId}:${ch.opId}`] = {
+              category: ch.category,
+              objectId: ch.objectId,
+              version: nextVersion,
+              contentHash: mergedHash,
+              expiresAt: now + 24 * 60 * 60 * 1000,
+            };
+          }
+          applied.push({ category: ch.category, objectId: ch.objectId, version: nextVersion, seq: nextObjSeq, contentHash: mergedHash, opId: ch.opId });
           continue;
         }
 
@@ -534,16 +762,19 @@ export class SyncStore {
           resolved: false,
         };
         this.data.conflicts[conflict.conflictId] = conflict;
+        this.indexConflict(conflict.conflictId, params.uid);
         conflicts.push(conflict);
         continue;
       }
 
       const nextVersion = (existing?.version || 0) + 1;
+      const nextObjSeq = this.nextSeq++;
       this.data.objects[key] = {
         uid: params.uid,
         category: ch.category,
         objectId: ch.objectId,
         version: nextVersion,
+        seq: nextObjSeq,
         updatedAt: Math.max(now, ch.updatedAt),
         deleted: Boolean(ch.deleted),
         deletedAt: ch.deleted ? now : undefined,
@@ -553,7 +784,17 @@ export class SyncStore {
         iv: ch.iv,
         payload: ch.payload,
       };
-      applied.push({ category: ch.category, objectId: ch.objectId, version: nextVersion, contentHash: ch.contentHash });
+      this.indexObject(key, params.uid);
+      if (ch.opId) {
+        this.data.usedOpIds[`${params.uid}:${params.deviceId}:${ch.opId}`] = {
+          category: ch.category,
+          objectId: ch.objectId,
+          version: nextVersion,
+          contentHash: ch.contentHash,
+          expiresAt: now + 24 * 60 * 60 * 1000,
+        };
+      }
+      applied.push({ category: ch.category, objectId: ch.objectId, version: nextVersion, seq: nextObjSeq, contentHash: ch.contentHash, opId: ch.opId });
     }
 
     const dev = this.data.devices[`${params.uid}:${params.deviceId}`];
@@ -567,12 +808,22 @@ export class SyncStore {
       "sync_push",
       `Applied ${applied.length} change(s), ${conflicts.length} conflict(s)`,
     );
-    this.persist();
-    return { applied, conflicts, rejectedSecrets };
+    this.persist(true);
+    if (applied.length > 0) {
+      this.emitUidEvent(params.uid, "sync_delta", params.deviceId);
+    }
+    return { applied, conflicts, rejectedSecrets, latestSeq: this.getLatestSeq(params.uid) };
   }
 
   listConflicts(uid: string): SyncConflictRecord[] {
-    return Object.values(this.data.conflicts).filter((c) => c.uid === uid && !c.resolved);
+    const keys = this.conflictsByUid.get(uid);
+    if (!keys || keys.size === 0) return [];
+    const out: SyncConflictRecord[] = [];
+    for (const id of keys) {
+      const c = this.data.conflicts[id];
+      if (c && !c.resolved) out.push(c);
+    }
+    return out;
   }
 
   resolveConflict(
@@ -607,6 +858,7 @@ export class SyncStore {
       category: conflict.category,
       objectId: conflict.objectId,
       version: nextVersion,
+      seq: this.nextSeq++,
       updatedAt: now,
       deleted: false,
       contentHash,
@@ -615,9 +867,11 @@ export class SyncStore {
       payload: chosenPayload,
     };
     this.data.objects[key] = updated;
+    this.indexObject(key, uid);
     conflict.resolved = true;
     this.logAudit(uid, deviceId, "conflict_resolved", `Resolved ${conflict.category}:${conflict.objectId} (${resolution})`);
-    this.persist();
+    this.persist(true);
+    this.emitUidEvent(uid, "sync_delta", deviceId);
     return updated;
   }
 

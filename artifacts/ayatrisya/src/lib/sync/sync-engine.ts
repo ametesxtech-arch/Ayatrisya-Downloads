@@ -29,7 +29,10 @@ const CONFIG_KEY_PREFIX = 'ayatrisya:sync:config:';
 const DEVICE_KEY_PREFIX = 'ayatrisya:sync:device:';
 const HISTORY_KEY_PREFIX = 'ayatrisya:sync:history:';
 const CHECKPOINT_KEY_PREFIX = 'ayatrisya:sync:checkpoint:';
+const OUTBOX_KEY_PREFIX = 'ayatrisya:sync:outbox:';
 const CHUNK_SIZE_BYTES = 256 * 1024; // 256 KB chunks
+const PUSH_BATCH_SIZE = 35;
+const PULL_BATCH_SIZE = 50;
 
 const SECRET_KEY_RE = /(api[_-]?key|secret|password|passwd|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
 
@@ -178,6 +181,9 @@ export function loadSyncCheckpoint(uid: string): SyncCheckpoint {
           backfillCompleted: Boolean(parsed.backfillCompleted),
           lastBackfillAt: typeof parsed.lastBackfillAt === 'number' ? parsed.lastBackfillAt : undefined,
           lastIncrementalSyncAt: typeof parsed.lastIncrementalSyncAt === 'number' ? parsed.lastIncrementalSyncAt : undefined,
+          lastServerSeq: typeof parsed.lastServerSeq === 'number' ? parsed.lastServerSeq : undefined,
+          objectVersions: parsed.objectVersions && typeof parsed.objectVersions === 'object' ? parsed.objectVersions : {},
+          objectHashes: parsed.objectHashes && typeof parsed.objectHashes === 'object' ? parsed.objectHashes : {},
           pushedObjectKeys: Array.isArray(parsed.pushedObjectKeys) ? parsed.pushedObjectKeys : [],
           pulledObjectKeys: Array.isArray(parsed.pulledObjectKeys) ? parsed.pulledObjectKeys : [],
           uploadedBlobHashes: parsed.uploadedBlobHashes && typeof parsed.uploadedBlobHashes === 'object' ? parsed.uploadedBlobHashes : {},
@@ -190,12 +196,54 @@ export function loadSyncCheckpoint(uid: string): SyncCheckpoint {
   return {
     uid,
     backfillCompleted: false,
+    lastServerSeq: undefined,
+    objectVersions: {},
+    objectHashes: {},
     pushedObjectKeys: [],
     pulledObjectKeys: [],
     uploadedBlobHashes: {},
     verifiedBlobHashes: [],
     legacyMigrationFailures: [],
   };
+}
+
+export function loadSyncOutbox(uid: string): Array<{ opId: string; key: string; createdAt: number; attempts: number; nextRetryAt: number; lastError?: string }> {
+  try {
+    const raw = localStorage.getItem(`${OUTBOX_KEY_PREFIX}${uid}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch { }
+  return [];
+}
+
+export function saveSyncOutbox(
+  uid: string,
+  items: Array<{ opId: string; key: string; createdAt: number; attempts: number; nextRetryAt: number; lastError?: string }>,
+): void {
+  try {
+    localStorage.setItem(`${OUTBOX_KEY_PREFIX}${uid}`, JSON.stringify(items));
+  } catch { }
+}
+
+export function enqueueSyncOutbox(uid: string, key = `mut:${Date.now()}`): number {
+  const list = loadSyncOutbox(uid);
+  if (!list.some((it) => it.key === key)) {
+    list.push({
+      opId: `op_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
+      key,
+      createdAt: Date.now(),
+      attempts: 0,
+      nextRetryAt: Date.now(),
+    });
+    saveSyncOutbox(uid, list);
+  }
+  return list.length;
+}
+
+export function clearSyncOutbox(uid: string): void {
+  saveSyncOutbox(uid, []);
 }
 
 export function saveSyncCheckpoint(uid: string, cp: SyncCheckpoint): void {
@@ -313,6 +361,55 @@ async function putRecordByOwner(storeName: string, ownerId: string, record: Reco
   const tx = db.transaction(storeName as never, 'readwrite');
   await tx.objectStore(storeName as never).put({ ...record, ownerId });
   await tx.done;
+}
+
+async function deleteRecordById(storeName: string, id: string): Promise<void> {
+  const db = await openLocalDatabase();
+  if (!db.objectStoreNames.contains(storeName)) return;
+  const tx = db.transaction(storeName as never, 'readwrite');
+  await tx.objectStore(storeName as never).delete(id as never);
+  await tx.done;
+}
+
+export async function applyRemoteDeletion(
+  uid: string,
+  category: SyncCategory,
+  objectId: string,
+): Promise<void> {
+  if (category === 'conversations') {
+    await deleteRecordById('conversations', objectId);
+    const db = await openLocalDatabase();
+    if (db.objectStoreNames.contains('messages')) {
+      const msgs = await readAllHistoricalRows('messages', uid);
+      for (const m of msgs) {
+        if (String(m.conversationId || '') === objectId && m.id) {
+          await deleteRecordById('messages', String(m.id));
+        }
+      }
+    }
+    repository.notify();
+    return;
+  }
+  if (category === 'memory') {
+    if (objectId.startsWith('sum:')) await deleteRecordById('aiMemorySummaries', objectId.slice(4));
+    else await deleteRecordById('aiMemories', objectId.replace(/^mem:/, ''));
+    repository.notify();
+    return;
+  }
+  if (category === 'projects') {
+    if (objectId.startsWith('item:')) await deleteRecordById('projectItems', objectId.slice(5));
+    else if (objectId.startsWith('kb:')) await deleteRecordById('knowledgeBases', objectId.slice(3));
+    else if (objectId.startsWith('kbdoc:')) await deleteRecordById('knowledgeDocuments', objectId.slice(6));
+    else await deleteRecordById('projects', objectId.replace(/^proj:/, ''));
+    repository.notify();
+    return;
+  }
+  if (category === 'artifacts') {
+    const attId = objectId.replace(/^att:/, '');
+    await deleteRecordById('attachments', attId);
+    await deleteRecordById('blobs', attId);
+    repository.notify();
+  }
 }
 
 export function migrateLegacyRecord(
@@ -717,6 +814,8 @@ export async function applyRemoteSyncRecord(
 
 export class AyatrisyaSyncClient {
   private ctx: SyncAuthContext;
+  private enrollPromise: Promise<LocalDeviceCredentials> | null = null;
+  private enrolledThisSession = false;
 
   constructor(ctx: SyncAuthContext) {
     this.ctx = ctx;
@@ -730,55 +829,142 @@ export class AyatrisyaSyncClient {
   }
 
   private async request(path: string, init: RequestInit = {}, includeDevice = true): Promise<Response> {
-    const token = await this.ctx.getIdToken();
-    const creds = getStoredDeviceCredentials(this.ctx.uid);
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-      ...(init.headers as Record<string, string> | undefined),
-    };
-    if (includeDevice && creds) {
-      headers['x-ayatrisya-device-id'] = creds.deviceId;
-      headers['x-ayatrisya-device-token'] = creds.deviceToken;
-    }
     const base = this.ctx.apiBaseUrl.replace(/\/+$/, '');
-    return this.callFetch(`${base}${path}`, { ...init, headers });
+    const maxAttempts = 3;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const token = await this.ctx.getIdToken();
+        const creds = getStoredDeviceCredentials(this.ctx.uid);
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...(init.headers as Record<string, string> | undefined),
+        };
+        if (includeDevice && creds) {
+          headers['x-ayatrisya-device-id'] = creds.deviceId;
+          headers['x-ayatrisya-device-token'] = creds.deviceToken;
+        }
+        const res = await this.callFetch(`${base}${path}`, { ...init, headers });
+        if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts - 1) {
+          const jitter = Math.floor(Math.random() * 150);
+          await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt) + jitter));
+          continue;
+        }
+        return res;
+      } catch (err) {
+        lastError = err;
+        if (init.signal?.aborted || attempt === maxAttempts - 1) {
+          throw err;
+        }
+        const jitter = Math.floor(Math.random() * 150);
+        await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt) + jitter));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Sync network request failed.');
   }
 
-  async ensureEnrolled(customName?: string): Promise<LocalDeviceCredentials> {
-    const existing = getStoredDeviceCredentials(this.ctx.uid);
-    const profile = detectDeviceProfile();
-    const deviceId = existing?.deviceId || `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-    const kp = await getOrCreateDeviceKeyPair(this.ctx.uid);
+  subscribeEvents(onDelta: (ev: { type: string; latestSeq?: number }) => void): () => void {
+    const controller = new AbortController();
+    let closed = false;
 
-    const res = await this.request(
-      '/api/sync/devices/enroll',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          deviceId,
-          deviceName: customName || existing?.deviceName || profile.deviceName,
-          deviceType: existing?.deviceType || profile.deviceType,
-          os: existing?.os || profile.os,
-          publicKeyJwk: kp.publicKeyJwk,
-        }),
-      },
-      false,
-    );
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Device enrollment failed (${res.status}).`);
-    }
-    const data = await res.json();
-    const creds: LocalDeviceCredentials = {
-      deviceId: data.device.deviceId,
-      deviceToken: data.deviceToken,
-      deviceName: data.device.deviceName,
-      deviceType: data.device.deviceType,
-      os: data.device.os,
+    const connect = async () => {
+      try {
+        const creds = getStoredDeviceCredentials(this.ctx.uid);
+        if (!creds) return;
+        const res = await this.request('/api/sync/events', {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let currentEvent = 'message';
+        while (!closed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              const raw = line.slice(5).trim();
+              if (raw && currentEvent === 'sync_delta') {
+                try {
+                  onDelta(JSON.parse(raw));
+                } catch {
+                  onDelta({ type: 'sync_delta' });
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Silent close/abort; polling fallback handles offline/SSE unavailability
+      }
     };
-    saveStoredDeviceCredentials(this.ctx.uid, creds);
-    return creds;
+
+    void connect();
+    return () => {
+      closed = true;
+      controller.abort();
+    };
+  }
+
+  async ensureEnrolled(customName?: string, force = false): Promise<LocalDeviceCredentials> {
+    const existing = getStoredDeviceCredentials(this.ctx.uid);
+    if (!force && !customName && this.enrolledThisSession && existing?.deviceToken) {
+      return existing;
+    }
+    if (this.enrollPromise && !force && !customName) {
+      return this.enrollPromise;
+    }
+    const run = (async () => {
+      const profile = detectDeviceProfile();
+      const deviceId = existing?.deviceId || `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const kp = await getOrCreateDeviceKeyPair(this.ctx.uid);
+
+      const res = await this.request(
+        '/api/sync/devices/enroll',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            deviceId,
+            deviceName: customName || existing?.deviceName || profile.deviceName,
+            deviceType: existing?.deviceType || profile.deviceType,
+            os: existing?.os || profile.os,
+            publicKeyJwk: kp.publicKeyJwk,
+          }),
+        },
+        false,
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Device enrollment failed (${res.status}).`);
+      }
+      const data = await res.json();
+      const creds: LocalDeviceCredentials = {
+        deviceId: data.device.deviceId,
+        deviceToken: data.deviceToken,
+        deviceName: data.device.deviceName,
+        deviceType: data.device.deviceType,
+        os: data.device.os,
+      };
+      saveStoredDeviceCredentials(this.ctx.uid, creds);
+      this.enrolledThisSession = true;
+      return creds;
+    })();
+    if (!force && !customName) {
+      this.enrollPromise = run.finally(() => {
+        this.enrollPromise = null;
+      });
+      return this.enrollPromise;
+    }
+    return run;
   }
 
   async sendHeartbeat(syncInProgress = false): Promise<{ device: SyncDevice; devices: SyncDevice[] }> {
@@ -787,7 +973,7 @@ export class AyatrisyaSyncClient {
       body: JSON.stringify({ syncInProgress }),
     });
     if (res.status === 401) {
-      await this.ensureEnrolled();
+      await this.ensureEnrolled(undefined, true);
       res = await this.request('/api/sync/presence/heartbeat', {
         method: 'POST',
         body: JSON.stringify({ syncInProgress }),
@@ -1079,8 +1265,14 @@ export class AyatrisyaSyncClient {
       .map(([k]) => k);
 
     emitState('LOCAL_DATA_INVENTORY', 'preparing');
+    const useDeltaCursor =
+      syncMode === 'incremental' && typeof checkpoint.lastServerSeq === 'number' && checkpoint.lastServerSeq >= 0;
+    const manifestQuery = useDeltaCursor
+      ? `/api/sync/manifest?categories=${encodeURIComponent(enabledCategories.join(','))}&sinceSeq=${checkpoint.lastServerSeq}`
+      : `/api/sync/manifest?categories=${encodeURIComponent(enabledCategories.join(','))}`;
+
     const [manifestRes, discovery] = await Promise.all([
-      this.request(`/api/sync/manifest?categories=${encodeURIComponent(enabledCategories.join(','))}`, { method: 'GET' }),
+      this.request(manifestQuery, { method: 'GET' }),
       discoverHistoricalLocalRecords(this.ctx.uid, config.categories),
     ]);
     if (!manifestRes.ok) throw new Error(`Manifest fetch failed (${manifestRes.status}).`);
@@ -1089,11 +1281,16 @@ export class AyatrisyaSyncClient {
       category: SyncCategory;
       objectId: string;
       version: number;
+      seq?: number;
       contentHash: string;
       updatedAt: number;
       deleted: boolean;
       encrypted?: boolean;
     }>;
+    const serverLatestSeq = typeof manifestData.latestSeq === 'number' ? manifestData.latestSeq : undefined;
+
+    if (!checkpoint.objectVersions) checkpoint.objectVersions = {};
+    if (!checkpoint.objectHashes) checkpoint.objectHashes = {};
 
     const localRecords = discovery.records;
     counts.historicalDiscovered = discovery.historicalDiscovered;
@@ -1128,6 +1325,7 @@ export class AyatrisyaSyncClient {
     // Encrypt & prepare local records + historical binary blobs
     emitState('ENCRYPTION', 'encrypting');
     const toPush: Array<{
+      opId: string;
       category: SyncCategory;
       objectId: string;
       baseVersion: number;
@@ -1209,18 +1407,31 @@ export class AyatrisyaSyncClient {
 
       const plainHash = await sha256HexClient(JSON.stringify(effectivePayload));
       effectiveHashByKey.set(key, plainHash);
-      if (remote && remote.contentHash === plainHash && !local.deleted) {
+      const syncedHash = checkpoint.objectHashes?.[key];
+      const syncedVersion = checkpoint.objectVersions?.[key];
+      if (
+        (remote && remote.contentHash === plainHash && !local.deleted) ||
+        (!remote && useDeltaCursor && syncedHash === plainHash && !local.deleted)
+      ) {
+        if (remote) {
+          checkpoint.objectVersions![key] = remote.version;
+          checkpoint.objectHashes![key] = remote.contentHash;
+        }
         counts.alreadyPresent++;
         continue;
       }
+
+      const baseVersion = syncedVersion ?? remote?.version ?? 0;
+      const opId = `${creds.deviceId}:${local.category}:${local.objectId}:${plainHash.slice(0, 12)}`;
 
       if (syncKey) {
         const aad = `${this.ctx.uid}:${local.category}:${local.objectId}`;
         const enc = await encryptSyncPayload(syncKey, effectivePayload, aad);
         toPush.push({
+          opId,
           category: local.category,
           objectId: local.objectId,
-          baseVersion: remote?.version || 0,
+          baseVersion,
           updatedAt: local.updatedAt,
           deleted: local.deleted,
           contentHash: plainHash,
@@ -1230,9 +1441,10 @@ export class AyatrisyaSyncClient {
         });
       } else {
         toPush.push({
+          opId,
           category: local.category,
           objectId: local.objectId,
-          baseVersion: remote?.version || 0,
+          baseVersion,
           updatedAt: local.updatedAt,
           deleted: local.deleted,
           contentHash: plainHash,
@@ -1242,20 +1454,44 @@ export class AyatrisyaSyncClient {
       }
     }
 
-    // Reconcile remote -> local pulls (union: pull anything missing locally or changed remotely)
+    // Reconcile remote -> local pulls & tombstones
     const toPullKeys: Array<{ category: SyncCategory; objectId: string }> = [];
+    const toDeleteRemote: Array<{ category: SyncCategory; objectId: string; version: number }> = [];
     for (const remote of remoteItems) {
-      if (remote.deleted) continue;
       const key = `${remote.category}:${remote.objectId}`;
       const local = localMap.get(key);
+      if (remote.deleted) {
+        if (local && !local.deleted) {
+          toDeleteRemote.push({ category: remote.category, objectId: remote.objectId, version: remote.version });
+        } else {
+          checkpoint.objectVersions![key] = remote.version;
+          delete checkpoint.objectHashes![key];
+        }
+        continue;
+      }
       if (!local) {
         toPullKeys.push({ category: remote.category, objectId: remote.objectId });
       } else {
         const localHash = effectiveHashByKey.get(key) ?? (await sha256HexClient(JSON.stringify(local.payload)));
-        if (localHash !== remote.contentHash && remote.updatedAt >= local.updatedAt) {
+        const syncedVersion = checkpoint.objectVersions?.[key] ?? 0;
+        const localDirty = checkpoint.objectHashes?.[key] !== localHash;
+        if (localHash !== remote.contentHash && (!localDirty || remote.version > syncedVersion || remote.updatedAt >= local.updatedAt)) {
           toPullKeys.push({ category: remote.category, objectId: remote.objectId });
+        } else if (localHash === remote.contentHash) {
+          checkpoint.objectVersions![key] = remote.version;
+          checkpoint.objectHashes![key] = remote.contentHash;
         }
       }
+    }
+
+    let pulledCount = 0;
+    for (const delItem of toDeleteRemote) {
+      await applyRemoteDeletion(this.ctx.uid, delItem.category, delItem.objectId);
+      const k = `${delItem.category}:${delItem.objectId}`;
+      checkpoint.objectVersions![k] = delItem.version;
+      delete checkpoint.objectHashes![k];
+      counts.recordsDownloaded++;
+      pulledCount++;
     }
 
     const estimatedTotal =
@@ -1264,6 +1500,7 @@ export class AyatrisyaSyncClient {
       toPullKeys.length * 512;
 
     let pushedCount = 0;
+    let latestObservedSeq = serverLatestSeq ?? checkpoint.lastServerSeq ?? 0;
     let conflicts: SyncConflict[] = [];
 
     if (blobTransfersToUpload.length > 0 || toPush.length > 0) {
@@ -1295,52 +1532,68 @@ export class AyatrisyaSyncClient {
       }
 
       if (toPush.length > 0) {
-        const pushRes = await this.request('/api/sync/push', {
-          method: 'POST',
-          body: JSON.stringify({
-            nonce: crypto.randomUUID(),
-            timestampMs: Date.now(),
-            changes: toPush,
-          }),
-        });
-        if (!pushRes.ok) {
-          const err = await pushRes.json().catch(() => ({}));
-          emitState('FAILED', 'failed', estimatedTotal, err.error || 'Push failed', false);
-          throw new Error(err.error || `Sync push failed (${pushRes.status}).`);
+        for (let offset = 0; offset < toPush.length; offset += PUSH_BATCH_SIZE) {
+          const batch = toPush.slice(offset, offset + PUSH_BATCH_SIZE);
+          const pushRes = await this.request('/api/sync/push', {
+            method: 'POST',
+            body: JSON.stringify({
+              nonce: crypto.randomUUID(),
+              timestampMs: Date.now(),
+              changes: batch,
+            }),
+          });
+          if (!pushRes.ok) {
+            const err = await pushRes.json().catch(() => ({}));
+            emitState('FAILED', 'failed', estimatedTotal, err.error || 'Push failed', false);
+            throw new Error(err.error || `Sync push failed (${pushRes.status}).`);
+          }
+          const pushData = await pushRes.json();
+          if (typeof pushData.latestSeq === 'number' && pushData.latestSeq > latestObservedSeq) {
+            latestObservedSeq = pushData.latestSeq;
+          }
+          const applied = (pushData.applied || []) as Array<{ category: SyncCategory; objectId: string; version?: number; contentHash?: string }>;
+          pushedCount += applied.length;
+          counts.recordsUploaded += applied.length;
+          for (const a of applied) {
+            const k = `${a.category}:${a.objectId}`;
+            if (!checkpoint.pushedObjectKeys.includes(k)) checkpoint.pushedObjectKeys.push(k);
+            if (typeof a.version === 'number') checkpoint.objectVersions![k] = a.version;
+            if (typeof a.contentHash === 'string') checkpoint.objectHashes![k] = a.contentHash;
+            if (a.category === 'conversations') counts.conversationsUploaded++;
+            else if (a.category === 'memory') counts.memoriesUpdated++;
+            else if (a.category === 'projects') counts.projectsUpdated++;
+            else if (a.category === 'artifacts') counts.artifactsTransferred++;
+          }
+          if (Array.isArray(pushData.conflicts) && pushData.conflicts.length > 0) {
+            conflicts = [...conflicts, ...pushData.conflicts];
+          }
+          bytesTransferred += batch.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0);
+          saveSyncCheckpoint(this.ctx.uid, checkpoint);
         }
-        const pushData = await pushRes.json();
-        const applied = (pushData.applied || []) as Array<{ category: SyncCategory; objectId: string }>;
-        pushedCount = applied.length;
-        counts.recordsUploaded += applied.length;
-        for (const a of applied) {
-          const k = `${a.category}:${a.objectId}`;
-          if (!checkpoint.pushedObjectKeys.includes(k)) checkpoint.pushedObjectKeys.push(k);
-          if (a.category === 'conversations') counts.conversationsUploaded++;
-          else if (a.category === 'memory') counts.memoriesUpdated++;
-          else if (a.category === 'projects') counts.projectsUpdated++;
-          else if (a.category === 'artifacts') counts.artifactsTransferred++;
-        }
-        conflicts = pushData.conflicts || [];
         counts.conflictsDetected = conflicts.length;
-        bytesTransferred += toPush.reduce((acc, item) => acc + JSON.stringify(item.payload).length, 0);
-        saveSyncCheckpoint(this.ctx.uid, checkpoint);
       }
     }
 
-    let pulledCount = 0;
     const ownerId = resolveLocalOwnerId(this.ctx.uid);
     if (toPullKeys.length > 0) {
       emitState('DOWNLOAD', 'downloading', estimatedTotal);
-      const pullRes = await this.request('/api/sync/pull', {
-        method: 'POST',
-        body: JSON.stringify({ keys: toPullKeys }),
-      });
-      if (!pullRes.ok) throw new Error(`Sync pull failed (${pullRes.status}).`);
-      const pullData = await pullRes.json();
+      const allPulledRecords: any[] = [];
+      for (let offset = 0; offset < toPullKeys.length; offset += PULL_BATCH_SIZE) {
+        const keyBatch = toPullKeys.slice(offset, offset + PULL_BATCH_SIZE);
+        const pullRes = await this.request('/api/sync/pull', {
+          method: 'POST',
+          body: JSON.stringify({ keys: keyBatch }),
+        });
+        if (!pullRes.ok) throw new Error(`Sync pull failed (${pullRes.status}).`);
+        const pullData = await pullRes.json();
+        if (Array.isArray(pullData.records)) {
+          allPulledRecords.push(...pullData.records);
+        }
+      }
 
       emitState('DECRYPTION', 'decrypting', estimatedTotal);
       const decodedRecords: Array<{ rec: any; decoded: unknown }> = [];
-      for (const rec of pullData.records || []) {
+      for (const rec of allPulledRecords) {
         let decoded = rec.payload;
         if (rec.encrypted && rec.iv && typeof decoded === 'string') {
           if (!syncKey) {
@@ -1414,6 +1667,9 @@ export class AyatrisyaSyncClient {
 
         const k = `${rec.category}:${rec.objectId}`;
         if (!checkpoint.pulledObjectKeys.includes(k)) checkpoint.pulledObjectKeys.push(k);
+        if (typeof rec.version === 'number') checkpoint.objectVersions![k] = rec.version;
+        if (typeof rec.contentHash === 'string') checkpoint.objectHashes![k] = rec.contentHash;
+        if (typeof rec.seq === 'number' && rec.seq > latestObservedSeq) latestObservedSeq = rec.seq;
         if (rec.category === 'conversations') counts.conversationsDownloaded++;
         else if (rec.category === 'memory') counts.memoriesUpdated++;
         else if (rec.category === 'projects') counts.projectsUpdated++;
@@ -1443,6 +1699,12 @@ export class AyatrisyaSyncClient {
     if (syncMode === 'initial_backfill' && counts.failedRecords === 0) {
       checkpoint.backfillCompleted = true;
       checkpoint.lastBackfillAt = Date.now();
+    }
+    if (counts.failedRecords === 0) {
+      clearSyncOutbox(this.ctx.uid);
+    }
+    if (latestObservedSeq > 0) {
+      checkpoint.lastServerSeq = latestObservedSeq;
     }
     checkpoint.lastIncrementalSyncAt = Date.now();
     saveSyncCheckpoint(this.ctx.uid, checkpoint);

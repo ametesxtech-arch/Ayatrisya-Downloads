@@ -4,10 +4,13 @@ import { DEFAULT_API_BASE_URL } from '@/lib/api-config';
 import { repository } from '@/storage/repository';
 import {
   AyatrisyaSyncClient,
+  clearSyncOutbox,
   defaultSyncConfig,
+  enqueueSyncOutbox,
   getStoredDeviceCredentials,
   loadSyncConfig,
   loadSyncHistory,
+  loadSyncOutbox,
   saveSyncConfig,
 } from './sync-engine';
 import {
@@ -102,18 +105,29 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const clientRef = useRef<AyatrisyaSyncClient | null>(null);
   const syncingRef = useRef(false);
   const lastSyncFinishedAtRef = useRef(0);
+  const lastFocusSyncAtRef = useRef(0);
+  const retryAttemptRef = useRef(0);
+  const pendingCountRef = useRef(0);
   const autoDebounceRef = useRef<number | null>(null);
   const autoContinueTimerRef = useRef<number | null>(null);
+
+  pendingCountRef.current = pendingCount;
 
   useEffect(() => {
     if (!uid || !user?.getIdToken) {
       clientRef.current = null;
       setDevices([]);
+      setPendingCount(0);
       setStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'paused');
       return;
     }
     setConfig(loadSyncConfig(uid));
     setHistory(loadSyncHistory(uid));
+    const persistedOutbox = loadSyncOutbox(uid);
+    setPendingCount(persistedOutbox.length);
+    if (persistedOutbox.length > 0 && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      setStatus('pending');
+    }
     clientRef.current = new AyatrisyaSyncClient({
       uid,
       getIdToken: () => user.getIdToken!(),
@@ -142,16 +156,16 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       setDeviceKeyFingerprint(kp.fingerprint);
       setDevices(hb.devices);
       if (!syncingRef.current) {
-        setStatus((prev) => (prev === 'offline' ? (pendingCount > 0 ? 'pending' : 'synced') : prev));
+        setStatus((prev) => (prev === 'offline' ? (pendingCountRef.current > 0 ? 'pending' : 'synced') : prev));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Presence check failed.';
-      if (/revoked/i.test(msg)) {
+      if (/revoked|expired|sign in|401|403/i.test(msg)) {
         setLastError(msg);
         setStatus('failed');
       }
     }
-  }, [uid, pendingCount]);
+  }, [uid]);
 
   // Presence heartbeat loop + online/offline/unload handlers
   useEffect(() => {
@@ -159,10 +173,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     void refreshDevices();
     const interval = window.setInterval(() => {
       void refreshDevices();
-    }, 25_000);
+    }, 35_000);
 
     const onOnline = () => {
-      setStatus(pendingCount > 0 ? 'pending' : 'synced');
+      setStatus(pendingCountRef.current > 0 ? 'pending' : 'synced');
       void refreshDevices();
     };
     const onOffline = () => {
@@ -181,7 +195,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [uid, refreshDevices, pendingCount]);
+  }, [uid, refreshDevices]);
 
   const triggerManualSync = useCallback(
     async (targetDeviceId?: string, forceFullBackfill = false) => {
@@ -280,27 +294,40 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         setPendingCount(remaining);
         setLastSyncAt(res.historyEntry.timestamp);
         setStatus('pending');
-        // Do not stop if failed records remain — automatically continue until completed
+        // Exponential backoff retry for remaining failed records
         if (res.counts.failedRecords > 0) {
+          const delayMs = Math.min(60_000, 2_000 * Math.pow(2, retryAttemptRef.current));
+          retryAttemptRef.current = Math.min(5, retryAttemptRef.current + 1);
           autoContinueTimerRef.current = window.setTimeout(() => {
             void runBackgroundAutoSync();
-          }, 3_000);
+          }, delayMs);
+        } else {
+          retryAttemptRef.current = 0;
         }
       } else {
+        retryAttemptRef.current = 0;
+        clearSyncOutbox(uid);
         setPendingCount(0);
         setLastSyncAt(res.historyEntry.timestamp);
         setStatus(res.conflicts.length > 0 ? 'pending' : 'synced');
       }
     } catch (err) {
-      // Safe background failure: preserve pending state and keep retrying until completed
       const msg = err instanceof Error ? err.message : 'Background sync deferred.';
       setLastError(msg);
+      const isAuthFailure = /expired|sign in|revoked|401|403/i.test(msg);
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-      setStatus(isOffline ? 'offline' : 'pending');
-      if (!isOffline) {
+      if (isAuthFailure) {
+        retryAttemptRef.current = 0;
+        setStatus('failed');
+      } else if (isOffline) {
+        setStatus('offline');
+      } else {
+        setStatus('pending');
+        const delayMs = Math.min(60_000, 2_000 * Math.pow(2, retryAttemptRef.current));
+        retryAttemptRef.current = Math.min(5, retryAttemptRef.current + 1);
         autoContinueTimerRef.current = window.setTimeout(() => {
           void runBackgroundAutoSync();
-        }, 4_000);
+        }, delayMs);
       }
     } finally {
       syncingRef.current = false;
@@ -309,7 +336,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     }
   }, [uid, config]);
 
-  // Subscribe to local repository mutations so pending changes are tracked & auto-synced safely
+  // Subscribe to local repository mutations so pending changes are persisted & auto-synced safely
   useEffect(() => {
     if (!uid) return;
     const unsubscribe = repository.subscribe(() => {
@@ -317,7 +344,8 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       if (syncingRef.current || Date.now() - lastSyncFinishedAtRef.current < 300) {
         return;
       }
-      setPendingCount((c) => c + 1);
+      const nextCount = enqueueSyncOutbox(uid, `mut:${Math.floor(Date.now() / 500)}`);
+      setPendingCount(nextCount);
       setStatus((prev) => (prev === 'offline' || prev === 'syncing' ? prev : 'pending'));
       if (config.autoSyncEnabled && config.autoSyncConsentGiven) {
         if (autoDebounceRef.current) window.clearTimeout(autoDebounceRef.current);
@@ -335,23 +363,31 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     };
   }, [uid, config.autoSyncEnabled, config.autoSyncConsentGiven, runBackgroundAutoSync]);
 
-  // Continuous background Auto-Sync loop (server-mediated: works even when peer devices are offline/closed)
+  // Real-time SSE delta stream + low-frequency fallback sync loop
   useEffect(() => {
     if (!uid || !config.autoSyncEnabled || !config.autoSyncConsentGiven) return;
 
     // Run an immediate background sync when Auto Sync is enabled or user signs in
     void runBackgroundAutoSync();
 
+    const stopSse = clientRef.current?.subscribeEvents(() => {
+      void runBackgroundAutoSync();
+    });
+
     const interval = window.setInterval(() => {
       void runBackgroundAutoSync();
-    }, 20_000);
+    }, 60_000);
 
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastFocusSyncAtRef.current < 3_000) return;
+        lastFocusSyncAtRef.current = now;
         void runBackgroundAutoSync();
       }
     };
     const onOnlineAgain = () => {
+      retryAttemptRef.current = 0;
       void runBackgroundAutoSync();
     };
 
@@ -360,6 +396,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('online', onOnlineAgain);
 
     return () => {
+      stopSse?.();
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -446,43 +483,79 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const markPendingChange = useCallback(() => {
-    setPendingCount((c) => c + 1);
+    if (uid) {
+      const nextCount = enqueueSyncOutbox(uid, `manual:${Math.floor(Date.now() / 500)}`);
+      setPendingCount(nextCount);
+    } else {
+      setPendingCount((c) => c + 1);
+    }
     setStatus((prev) => (prev === 'offline' || prev === 'syncing' ? prev : 'pending'));
-  }, []);
+  }, [uid]);
 
   const currentDeviceId = uid ? getStoredDeviceCredentials(uid)?.deviceId ?? null : null;
   const onlineDeviceCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
 
-  const value: SyncContextValue = {
-    status,
-    devices,
-    currentDeviceId,
-    onlineDeviceCount,
-    pendingCount,
-    lastSyncAt,
-    lastError,
-    lastCounts,
-    syncState,
-    syncMode,
-    config,
-    progress,
-    conflicts,
-    history,
-    panelOpen,
-    setPanelOpen,
-    triggerManualSync,
-    setAutoSyncEnabled,
-    toggleCategory,
-    setE2eeEnabled,
-    renameDevice,
-    revokeDevice,
-    resolveConflict,
-    shareKeyWithDevice,
-    keyFingerprint,
-    deviceKeyFingerprint,
-    refreshDevices,
-    markPendingChange,
-  };
+  const value: SyncContextValue = useMemo(
+    () => ({
+      status,
+      devices,
+      currentDeviceId,
+      onlineDeviceCount,
+      pendingCount,
+      lastSyncAt,
+      lastError,
+      lastCounts,
+      syncState,
+      syncMode,
+      config,
+      progress,
+      conflicts,
+      history,
+      panelOpen,
+      setPanelOpen,
+      triggerManualSync,
+      setAutoSyncEnabled,
+      toggleCategory,
+      setE2eeEnabled,
+      renameDevice,
+      revokeDevice,
+      resolveConflict,
+      shareKeyWithDevice,
+      keyFingerprint,
+      deviceKeyFingerprint,
+      refreshDevices,
+      markPendingChange,
+    }),
+    [
+      status,
+      devices,
+      currentDeviceId,
+      onlineDeviceCount,
+      pendingCount,
+      lastSyncAt,
+      lastError,
+      lastCounts,
+      syncState,
+      syncMode,
+      config,
+      progress,
+      conflicts,
+      history,
+      panelOpen,
+      triggerManualSync,
+      setAutoSyncEnabled,
+      toggleCategory,
+      setE2eeEnabled,
+      renameDevice,
+      revokeDevice,
+      resolveConflict,
+      shareKeyWithDevice,
+      keyFingerprint,
+      deviceKeyFingerprint,
+      refreshDevices,
+      markPendingChange,
+    ],
+  );
 
   return <SyncContext.Provider value={value}>{children}</SyncContext.Provider>;
 }

@@ -144,8 +144,48 @@ export function createSyncRouter(store: SyncStore = defaultSyncStore): IRouter {
     const categories = rawCats?.filter((c): c is SyncCategory =>
       ALL_SYNC_CATEGORIES.includes(c as SyncCategory),
     );
-    const items = store.getManifest(uid, categories);
-    res.status(200).json({ items, serverTime: Date.now() });
+    const rawSince = typeof req.query.sinceSeq === "string" ? Number(req.query.sinceSeq) : undefined;
+    const sinceSeq = typeof rawSince === "number" && Number.isFinite(rawSince) && rawSince >= 0 ? rawSince : undefined;
+    const items = store.getManifest(uid, categories, sinceSeq);
+    const latestSeq = store.getLatestSeq(uid);
+    res.status(200).json({ items, latestSeq, delta: sinceSeq !== undefined, serverTime: Date.now() });
+  });
+
+  router.get("/sync/events", async (req, res) => {
+    const uid = await requireAuthenticatedAccount(req, res);
+    if (!uid) return;
+    const deviceId = requireEnrolledDevice(store, uid, req, res);
+    if (!deviceId) return;
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    sendEvent("connected", {
+      deviceId,
+      latestSeq: store.getLatestSeq(uid),
+      serverTime: Date.now(),
+    });
+
+    const unsubscribe = store.subscribeUid(uid, (ev) => {
+      if (ev.sourceDeviceId === deviceId) return;
+      sendEvent(ev.type, ev);
+    });
+
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded) res.write(": keepalive\n\n");
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    });
   });
 
   router.post("/sync/pull", async (req, res) => {
