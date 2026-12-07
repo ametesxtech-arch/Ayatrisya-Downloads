@@ -602,7 +602,7 @@ export function SpeechToSpeechModal({
       aria-labelledby="sts-modal-title"
       data-testid="modal-sts"
     >
-      <div className="relative flex h-full max-h-[680px] w-full max-w-2xl flex-col justify-between overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-[#11131c] via-[#0c0d14] to-[#08090e] p-4 sm:p-6 shadow-2xl">
+      <div className="relative flex max-h-[95dvh] sm:max-h-[680px] w-full max-w-2xl flex-col justify-between overflow-y-auto rounded-3xl border border-white/10 bg-gradient-to-b from-[#11131c] via-[#0c0d14] to-[#08090e] p-4 sm:p-6 shadow-2xl">
         {/* TOP HEADER */}
         <header className="flex items-center justify-between border-b border-white/[.08] pb-3">
           <div className="flex items-center gap-2.5">
