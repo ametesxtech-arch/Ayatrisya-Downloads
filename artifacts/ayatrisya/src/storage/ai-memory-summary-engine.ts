@@ -8,6 +8,14 @@ const timestamp = () => new Date().toISOString();
 
 const SUMMARY_RECORD_ID = 'active_user_memory_summary';
 
+const QUESTION_OR_INTERROGATIVE_RE =
+  /^(?:what|where|when|why|how|who|whom|whose|which|were\s+we|are\s+we|did\s+we|do\s+we|have\s+we|can\s+we|could\s+we|will\s+we|should\s+we|can\s+you|could\s+you|would\s+you|do\s+you|did\s+you|are\s+you|is\s+(?:there|this|that|it|my|our)|tell\s+me\s+(?:what|where|when|why|how|who|if|whether)|remind\s+me)\b/i;
+
+function isQuestionText(text: string): boolean {
+  const t = (text || '').trim();
+  return !t || t.endsWith('?') || QUESTION_OR_INTERROGATIVE_RE.test(t);
+}
+
 export class AIMemorySummaryEngine {
   private memoryEngine: MemoryEngine;
 
@@ -82,8 +90,9 @@ export class AIMemorySummaryEngine {
     ];
 
     for (const [key, label] of sectionLabels) {
-      const items = summary.sections[key];
-      if (Array.isArray(items) && items.length > 0) {
+      const rawItems = summary.sections[key];
+      const items = Array.isArray(rawItems) ? rawItems.filter((item) => !isQuestionText(String(item))) : [];
+      if (items.length > 0) {
         lines.push(`\n### ${label}:`);
         for (const item of items) {
           lines.push(`- ${item}`);
@@ -102,7 +111,8 @@ export class AIMemorySummaryEngine {
    * otherwise, it performs deterministic multi-section consolidation.
    */
   async generateSummary(options: { forceModel?: boolean } = {}): Promise<AIMemorySummary> {
-    const allMemories = await this.memoryEngine.listMemories();
+    const rawMemories = await this.memoryEngine.listMemories();
+    const allMemories = rawMemories.filter((m) => !isQuestionText(m.content));
     if (allMemories.length === 0) {
       return this.saveSummary({
         overview: 'No stored memories yet. As you converse, key context will be consolidated here.',
@@ -268,7 +278,7 @@ Respond with ONLY valid JSON adhering strictly to this schema:
 
     for (const rawSentence of sentences) {
       const sentence = rawSentence.trim().replace(/^[-*•\s]+/, '');
-      if (sentence.length < 10 || !preferenceClues.test(sentence)) continue;
+      if (sentence.length < 10 || !preferenceClues.test(sentence) || isQuestionText(sentence)) continue;
 
       // Privacy guard: never store credentials or secrets
       const secretPatterns = [

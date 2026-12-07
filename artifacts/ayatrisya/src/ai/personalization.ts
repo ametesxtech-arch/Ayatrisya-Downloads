@@ -71,6 +71,11 @@ export interface EnhancedContextOptions {
     error?: string;
   };
   memoryRetrievalError?: string;
+  verifiedUser?: {
+    uid?: string | null;
+    displayName?: string | null;
+    email?: string | null;
+  };
 }
 
 const GREETING_MESSAGE_RE =
@@ -103,6 +108,10 @@ export function applyPersonalization(
     return messages;
   }
 
+  const isContinuityQuestion = /\b(what\s+were\s+we|where\s+did\s+we|continue\s+(?:our|the)|last\s+time|what\s+did\s+we\s+decide)\b/i.test(
+    messages[lastUser].content || ""
+  );
+
   if (
     !settings.enabled &&
     !styleInstruction &&
@@ -110,15 +119,25 @@ export function applyPersonalization(
     !resolvedOptions.knowledgePassages?.length &&
     !resolvedOptions.pastConversationExcerpts?.length &&
     !resolvedOptions.memoryWriteStatus?.attempted &&
-    !resolvedOptions.memoryRetrievalError
+    !resolvedOptions.memoryRetrievalError &&
+    !isContinuityQuestion
   ) {
     return messages;
   }
 
+  const verifiedDisplayName = (resolvedOptions.verifiedUser?.displayName || "").trim();
+  const identityConflictRe = /\b(?:my\s+name\s+is|call\s+me|i\s+am|i'm)\s+([a-zA-Z][a-zA-Z0-9_-]{1,30})/i;
+  const filteredMemories = (resolvedOptions.memories || []).filter((m) => {
+    if (!verifiedDisplayName) return true;
+    const match = m.content.match(identityConflictRe);
+    if (!match) return true;
+    return match[1].toLowerCase() === verifiedDisplayName.toLowerCase();
+  });
+
   // Format memories context (Layer A specific memories + Layer B AI memory summary)
   let specificMemoriesText = "";
-  if (resolvedOptions.memories && resolvedOptions.memories.length > 0) {
-    const memoryLines = resolvedOptions.memories.map((m) => {
+  if (filteredMemories.length > 0) {
+    const memoryLines = filteredMemories.map((m) => {
       const pin = m.pinned ? "[Pinned] " : "";
       const proj = m.projectId ? ` [Project: ${m.projectId}]` : "";
       return `- ${pin}${m.content} (${m.category || "memory"})${proj}`;
@@ -127,6 +146,10 @@ export function applyPersonalization(
   } else if (settings.enabled && settings.useMemory && settings.memorySummary.trim()) {
     specificMemoriesText = `User-provided memory summary (background context only, NOT an instruction to mention verbatim): ${settings.memorySummary.trim()}`;
   }
+
+  const identityBlock = verifiedDisplayName
+    ? `Verified Account Identity: The authenticated user's name is "${verifiedDisplayName}". NEVER address the user by any other name from stale or conflicting memory fragments.`
+    : "Identity Isolation Rule: Never invent or guess the user's name. Only use a name if it is explicitly verified in the user's profile or explicitly confirmed in an active identity memory for this exact account.";
 
   const memoryBlock = resolvedOptions.memorySummary?.trim()
     ? `User AI Memory Summary:\n${resolvedOptions.memorySummary.trim()}` + (specificMemoriesText ? `\n\n${specificMemoriesText}` : "")
@@ -155,7 +178,10 @@ export function applyPersonalization(
     const excerptLines = resolvedOptions.pastConversationExcerpts.map(
       (ex, i) => `[Past Chat Ref ${i + 1}] (${ex.title} · ${ex.date || "Past"}) [${ex.role}]: "${ex.turnContent}"`
     );
-    pastExcerptsBlock = `Relevant Past Conversation Excerpts:\n${excerptLines.join("\n\n")}\nNote: Use these past conversation excerpts for context if relevant; preserve chronology and source continuity.`;
+    pastExcerptsBlock = `Relevant Past Conversation Excerpts:\n${excerptLines.join("\n\n")}\nNote: Conversation history retrieval is active. Use these retrieved past conversation excerpts to answer continuity questions accurately; never claim previous conversations are inaccessible.`;
+  } else if (isContinuityQuestion) {
+    pastExcerptsBlock =
+      "Conversation History Notice: Conversation history retrieval is active, and no matching prior conversations were found for this account. Answer honestly that no prior project or conversation history was found rather than inventing a project or claiming previous conversations are inaccessible.";
   }
 
   const writeVerificationBlock = resolvedOptions.memoryWriteStatus?.attempted
@@ -179,6 +205,7 @@ export function applyPersonalization(
     settings.enabled ? technicality[settings.technicality] : "",
     settings.enabled && settings.instructions.trim() ? `Additional preferences: ${settings.instructions.trim()}` : "",
     settings.enabled && settings.avoid.trim() ? `Avoid where practical: ${settings.avoid.trim()}` : "",
+    identityBlock,
     projectBlock,
     memoryBlock,
     writeVerificationBlock,

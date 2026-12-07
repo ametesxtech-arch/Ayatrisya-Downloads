@@ -14,6 +14,7 @@ export type ConversationIntent =
   | "calculation_request"
   | "timetable_request"
   | "artifact_creation"
+  | "creative_media_or_clarify"
   | "research_query";
 
 export interface IntentClassificationResult {
@@ -260,6 +261,19 @@ export function classifyConversationIntent(
       confidence: 0.88,
       tags: ["code", "coder_agent"],
       suggestedBlockType: "code",
+    };
+  }
+
+  // 13b. Ambiguous Creative Media / Video Request (do not auto-assume software engineering)
+  const hasExplicitSoftwareTerms = /\b(python|code|script|app|application|software|api|pipeline|program|library|ffmpeg|gradio|streamlit)\b/i.test(p);
+  if (
+    !hasExplicitSoftwareTerms &&
+    /\b(let'?s\s+(?:make|create|generate|do)|make|create|generate)\s+(?:an?\s+)?(?:ai\s+)?(?:videos?|movies?|clips?|animations?|reels?|shorts?)\b/i.test(p)
+  ) {
+    return {
+      intent: "creative_media_or_clarify",
+      confidence: 0.9,
+      tags: ["creative_media", "clarify_intent"],
     };
   }
 

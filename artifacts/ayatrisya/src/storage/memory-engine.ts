@@ -13,6 +13,8 @@ export interface CreateMemoryParams {
   temporary?: boolean;
   expiresAt?: string | null;
   tags?: string[];
+  confidence?: number;
+  importance?: number;
 }
 
 export interface UpdateMemoryParams {
@@ -61,6 +63,8 @@ export class MemoryEngine {
       temporary: Boolean(params.temporary),
       expiresAt: params.expiresAt || null,
       tags: params.tags ? params.tags.map((t) => t.trim().toLowerCase()).filter(Boolean) : [],
+      ...(params.confidence !== undefined ? { confidence: params.confidence } : {}),
+      ...(params.importance !== undefined ? { importance: params.importance } : {}),
       createdAt: now,
       updatedAt: now,
     };

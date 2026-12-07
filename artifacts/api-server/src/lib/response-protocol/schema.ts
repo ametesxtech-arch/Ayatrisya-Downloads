@@ -260,6 +260,7 @@ export const UniversalResponseSchema = z.object({
     "calculation_request",
     "timetable_request",
     "artifact_creation",
+    "creative_media_or_clarify",
     "research_query",
   ]).default("general_conversation"),
   plainText: z.string(), // Raw or formatted Markdown string for backward compatibility

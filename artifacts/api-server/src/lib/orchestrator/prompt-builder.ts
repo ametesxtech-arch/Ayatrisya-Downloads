@@ -248,6 +248,15 @@ Provide an optimal algorithmic solution:
 3. Implementation & Invariant Verification: Write the complete algorithm and walk through invariant maintenance across edge cases (empty lists, duplicates, single elements).`);
       break;
 
+    case "creative_media_or_clarify":
+      instructions.push(`
+CONVERSATIONAL INTENT CLARIFICATION INSTRUCTION:
+The user has expressed a broad creative or media goal (e.g., making AI videos) without requesting code or software architecture.
+1. Do NOT assume the user wants to build a Python application, software pipeline, or lengthy codebase.
+2. Do NOT emit lengthy code blocks before the user explicitly asks for implementation.
+3. Respond concisely and helpfully: briefly outline the 2–3 natural ways to approach this (e.g., writing ready-to-use prompts/storyboards for AI video tools, planning concepts/scenes, or building an automated script if they want software) and ask 1–2 short clarifying questions to confirm what they want.`);
+      break;
+
     default:
       break;
   }

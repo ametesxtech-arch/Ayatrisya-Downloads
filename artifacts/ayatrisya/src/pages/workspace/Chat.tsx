@@ -540,6 +540,11 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
           projectContext: contextPkg.projectContext,
           memoryWriteStatus,
           memoryRetrievalError: contextPkg.retrievalError,
+          verifiedUser: {
+            uid: user?.uid || null,
+            displayName: user?.displayName || prefs.displayName || null,
+            email: user?.email || null,
+          },
         }),
         options: {
           model: prefs.model,

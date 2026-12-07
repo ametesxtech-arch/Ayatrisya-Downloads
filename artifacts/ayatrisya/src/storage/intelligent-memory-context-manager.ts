@@ -157,12 +157,15 @@ export class IntelligentMemoryContextManager {
       retrievalError = e?.message || "Memory storage unavailable";
       console.warn("[IntelligentMemory] Memory retrieval failed:", e);
     }
-    const memoryCharsUsed = rankedMemories.reduce((acc, m) => acc + m.content.length + 30, 0);
+    // 1.5 Filter out any legacy malformed question-as-memory entries from prompt injection
+    const cleanRankedMemories = rankedMemories.filter((m) => !this.isMalformedQuestionMemory(m.content));
+
+    const memoryCharsUsed = cleanRankedMemories.reduce((acc, m) => acc + m.content.length + 30, 0);
     charsRemaining -= memoryCharsUsed;
 
     // 2. Layer B (Semantic Summary): Only inject profile summary when query is explicit_memory, project-scoped, or matched ranked memories
     let summaryContext = "";
-    if (intent === "explicit_memory" || rankedMemories.length > 0 || Boolean(options.projectId)) {
+    if (intent === "explicit_memory" || cleanRankedMemories.length > 0 || Boolean(options.projectId)) {
       try {
         const summaryRecord = await this.summaryEngine.getSummary();
         if (summaryRecord) {
@@ -215,7 +218,7 @@ export class IntelligentMemoryContextManager {
       intent,
       retrievalSkipped: false,
       summaryContext,
-      rankedMemories,
+      rankedMemories: cleanRankedMemories,
       knowledgePassages,
       pastConversationExcerpts,
       projectContext,
@@ -224,7 +227,7 @@ export class IntelligentMemoryContextManager {
     };
 
     console.info(
-      `[AIMemory:Context] Packaged context: ${rankedMemories.length} ranked memories, ${pastConversationExcerpts.length} chat excerpts, summaryLength: ${summaryContext.length}, estTokens: ${pkg.totalEstimatedTokens}`
+      `[AIMemory:Context] Packaged context: ${cleanRankedMemories.length} ranked memories, ${pastConversationExcerpts.length} chat excerpts, summaryLength: ${summaryContext.length}, estTokens: ${pkg.totalEstimatedTokens}`
     );
 
     return pkg;
@@ -382,8 +385,9 @@ export class IntelligentMemoryContextManager {
     maxChars = 2400
   ): Promise<MemoryContextPackage["pastConversationExcerpts"]> {
     const owner = this.repo.ownerId;
+    const isHistoryQuery = this.isConversationHistoryQuery(query);
     const queryTokens = this.tokenize(query);
-    if (queryTokens.size === 0) return [];
+    if (queryTokens.size === 0 && !isHistoryQuery) return [];
 
     try {
       const allConvs = await this.repo.all<Conversation>("conversations", owner);
@@ -414,7 +418,7 @@ export class IntelligentMemoryContextManager {
           }
 
           if (matchCount >= 2 || (queryTokens.size === 1 && matchCount >= 1)) {
-            const score = matchCount / queryTokens.size;
+            const score = matchCount / Math.max(1, queryTokens.size);
             candidateExcerpts.push({
               conversationId: conv.id,
               title: conv.title || "Previous Chat",
@@ -422,6 +426,28 @@ export class IntelligentMemoryContextManager {
               role: msg.role,
               date: msg.createdAt ? new Date(msg.createdAt).toLocaleDateString() : "",
               score,
+            });
+          }
+        }
+      }
+
+      // Chronological fallback for explicit continuity queries ("what were we building?", "where did we stop?", "what did we decide?")
+      if (candidateExcerpts.length === 0 && isHistoryQuery) {
+        for (const conv of pastConvs.slice(0, 3)) {
+          const messages = await this.repo.getMessages(conv.id);
+          const substantive = messages.filter(
+            (m) => (m.content || "").trim().length >= 12 && !(m.content || "").trim().startsWith("/") && !this.isConversationHistoryQuery(m.content || "")
+          );
+          const recentTurns = substantive.slice(-2);
+          for (const msg of recentTurns) {
+            const content = (msg.content || "").trim();
+            candidateExcerpts.push({
+              conversationId: conv.id,
+              title: conv.title || "Previous Chat",
+              turnContent: content.length > 350 ? content.slice(0, 350) + "…" : content,
+              role: msg.role,
+              date: msg.createdAt ? new Date(msg.createdAt).toLocaleDateString() : "",
+              score: 0.5,
             });
           }
         }
@@ -504,6 +530,41 @@ export class IntelligentMemoryContextManager {
     return secretPatterns.some((pattern) => pattern.test(text));
   }
 
+  isQuestionOrInterrogative(text: string): boolean {
+    const t = (text || "").trim();
+    if (!t) return false;
+    if (t.endsWith("?")) return true;
+    return /^(?:what|where|when|why|how|who|whom|whose|which|were\s+we|are\s+we|did\s+we|do\s+we|have\s+we|can\s+we|could\s+we|will\s+we|should\s+we|can\s+you|could\s+you|would\s+you|do\s+you|did\s+you|are\s+you|is\s+(?:there|this|that|it|my|our)|tell\s+me\s+(?:what|where|when|why|how|who|if|whether)|remind\s+me)\b/i.test(
+      t
+    );
+  }
+
+  isTemporaryOrActionRequest(text: string): boolean {
+    const t = (text || "").trim();
+    if (!t) return false;
+    if (
+      /^(?:let'?s\s+(?:make|create|generate|build|write|do|try|test|explore)|make\s+(?:me\s+)?(?:a|an|some)\b|create\s+(?:a|an|some)\b|generate\s+(?:a|an|some)\b|write\s+(?:a|an|some)\b|help\s+me\s+(?:make|create|generate|write|understand|fix)\b)/i.test(
+        t
+      )
+    ) {
+      return !/\b(?:my\s+project\s+is|our\s+project\s+is|remember(?:\s+that)?|i\s+prefer|we\s+prefer|my\s+name\s+is)\b/i.test(t);
+    }
+    return false;
+  }
+
+  isMalformedQuestionMemory(content: string): boolean {
+    const c = (content || "").trim();
+    if (!c) return true;
+    return this.isQuestionOrInterrogative(c);
+  }
+
+  isConversationHistoryQuery(query: string): boolean {
+    const q = (query || "").trim();
+    return /\b(what\s+were\s+we\s+(?:building|doing|working\s+on|discussing|talking\s+about)|where\s+did\s+we\s+(?:stop|leave\s+off)|continue\s+(?:our|the)\s+(?:project|work|chat|conversation)|last\s+time|previous\s+(?:conversation|chat|session)|what\s+did\s+we\s+(?:decide|build|agree)|our\s+last\s+(?:chat|conversation|session))\b/i.test(
+      q
+    );
+  }
+
   /**
    * Post-turn extraction pipeline:
    * 1. Detect candidate memories from the user turn.
@@ -567,6 +628,14 @@ export class IntelligentMemoryContextManager {
       if (sentence.length < 8) continue;
       if (!isExplicitCorrection && !candidateClues.test(sentence)) continue;
 
+      // Quality Control Gate: Never store questions, interrogatives, or temporary one-off requests as facts/projects
+      if (this.isQuestionOrInterrogative(sentence)) {
+        continue;
+      }
+      if (!isExplicitRemember && !isExplicitCorrection && this.isTemporaryOrActionRequest(sentence)) {
+        continue;
+      }
+
       // Privacy & Security Guard: Never store passwords, API keys or secret credentials
       if (this.containsSecrets(sentence)) {
         continue;
@@ -588,7 +657,8 @@ export class IntelligentMemoryContextManager {
 
       // Compute Importance & Confidence
       const importance = isExplicitCorrection ? 5 : /\balways|never|essential|critical|must\b/i.test(sentence) ? 4 : 3;
-      const confidence = isExplicitCorrection ? 0.95 : 0.85;
+      const confidence = isExplicitCorrection ? 0.95 : isExplicitRemember ? 0.92 : 0.85;
+      if (confidence < 0.75) continue;
 
       // Contradiction & Superseding Check
       const existing = await this.memoryEngine.listMemories();
@@ -654,6 +724,8 @@ export class IntelligentMemoryContextManager {
             sourceConversationId: options.conversationId || null,
             projectId: options.projectId || null,
             tags: Array.from(finalTokens).slice(0, 8),
+            confidence,
+            importance,
           });
           result.added.push(entry);
           console.info(`[AIMemory:Write] Persisted memory [${category}]: "${finalSentence.slice(0, 60)}..."`);
