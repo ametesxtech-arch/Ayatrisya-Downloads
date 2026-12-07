@@ -300,6 +300,10 @@ export function createSpeechRecognizer(options: {
   };
 
   recognition.onerror = (event: any) => {
+    if (event.error === 'aborted') {
+      options.onEnd();
+      return;
+    }
     let msg = event.error || 'Speech recognition error';
     if (event.error === 'not-allowed') {
       msg = 'Microphone permission was denied. Please allow microphone access.';
