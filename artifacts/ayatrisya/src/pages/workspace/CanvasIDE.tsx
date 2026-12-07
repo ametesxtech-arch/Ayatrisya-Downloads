@@ -1314,14 +1314,14 @@ function CanvasIDEInternal() {
                     <CanvasBackground opacity={0.3} />
                     <div
                       className={cx(
-                        'relative z-10 h-full max-w-full transition-all duration-200 bg-white shadow-2xl rounded-md overflow-hidden',
+                        'relative z-10 max-w-full max-h-full transition-all duration-200 bg-white shadow-2xl rounded-md overflow-hidden',
                         isTabbedLayout
-                          ? 'w-full'
+                          ? 'w-full h-full'
                           : deviceViewport === 'mobile'
-                          ? 'w-[375px]'
+                          ? 'w-full max-w-[390px] aspect-[390/844]'
                           : deviceViewport === 'tablet'
-                          ? 'w-full max-w-[768px]'
-                          : 'w-full'
+                          ? 'w-full max-w-[768px] aspect-[3/4]'
+                          : 'w-full h-full'
                       )}
                     >
                       <iframe

@@ -202,10 +202,10 @@ export function VoiceOrbCanvas({
       aria-label={ariaLabel || `Ayatrisya voice orb (${state})`}
       data-testid={testId || 'voice-orb-canvas'}
       data-agent-state={state}
-      className="relative inline-flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer transition-transform active:scale-95"
-      style={{ width: size, height: size }}
+      className="relative inline-flex aspect-square max-w-full items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 cursor-pointer transition-transform active:scale-95"
+      style={{ width: size, maxWidth: '100%', aspectRatio: '1 / 1' }}
     >
-      <canvas ref={canvasRef} style={{ width: size, height: size }} className="block rounded-full" />
+      <canvas ref={canvasRef} style={{ width: '100%', height: '100%', aspectRatio: '1 / 1' }} className="block rounded-full" />
     </button>
   );
 }
