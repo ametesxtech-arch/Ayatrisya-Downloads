@@ -59,13 +59,65 @@ function selectTemplateForPrompt(prompt: string): string {
   if (/\b(ai|tech|software|code|robot|neural|cyber|quantum)\b/.test(p)) {
     return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Midnight Violet'))?.id || 'tpl-001';
   }
-  if (/\b(nature|climate|green|eco|forest|health|bio)\b/.test(p)) {
+  if (/\b(nature|climate|green|eco|forest|health|bio|enviro?n?ment|earth|planet|sustainab|ocean|solar|ecology)\b/.test(p)) {
     return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Emerald Obsidian'))?.id || 'tpl-021';
   }
   if (/\b(finance|market|bank|business|startup|revenue)\b/.test(p)) {
     return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Cobalt Indigo'))?.id || 'tpl-111';
   }
   return PRESENTATION_TEMPLATES[0].id;
+}
+
+const TOPIC_PHOTO_COLLECTIONS: Array<{ match: RegExp; urls: string[] }> = [
+  {
+    match: /\b(enviro?n?ment|nature|climate|green|eco|forest|earth|planet|sustainab|ocean|solar|renewable|carbon|biodiversity)\b/i,
+    urls: [
+      'https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1473341304170-971dccb5ac1e?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1509391366360-2e959784a276?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1466611653911-95081537e5b7?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1518173946687-a4c8892bbd9f?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1200&q=80',
+    ],
+  },
+  {
+    match: /\b(car|cars|automotive|supercar|racing|motorsport|ev|vehicle|mobility)\b/i,
+    urls: [
+      'https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1544829099-b9a0c07fad1a?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1593941707882-a5bba14938c7?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1492144534655-ae79c964c9d7?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1552519507-da3b142c6e3d?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1580273916550-e323be2ae537?auto=format&fit=crop&w=1200&q=80',
+    ],
+  },
+  {
+    match: /\b(ai|tech|software|code|robot|neural|cyber|quantum|data|cloud)\b/i,
+    urls: [
+      'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1677442136019-21780ecad995?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1550751827-4bd374c3f58b?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?auto=format&fit=crop&w=1200&q=80',
+      'https://images.unsplash.com/photo-1531297484001-80022131f5a1?auto=format&fit=crop&w=1200&q=80',
+    ],
+  },
+];
+
+const DEFAULT_EDITORIAL_PHOTOS = [
+  'https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80',
+  'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80',
+  'https://images.unsplash.com/photo-1507668077129-56e32842fceb?auto=format&fit=crop&w=1200&q=80',
+  'https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1200&q=80',
+  'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=80',
+  'https://images.unsplash.com/photo-1519389950473-47ba0277781c?auto=format&fit=crop&w=1200&q=80',
+];
+
+function getCuratedTopicImageUrl(topic: string, slideTitle: string, index: number): string {
+  const combined = `${topic} ${slideTitle}`;
+  const matched = TOPIC_PHOTO_COLLECTIONS.find((c) => c.match.test(combined));
+  const pool = matched ? matched.urls : DEFAULT_EDITORIAL_PHOTOS;
+  return pool[index % pool.length];
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -291,31 +343,18 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
           slide.imageUrl = `data:${generated.blob.type || 'image/png'};base64,${base64}`;
           slide.imageCaption = slide.title;
         } catch {
-          const safeTitle = slide.title.replace(/[<>&"]/g, '').slice(0, 34);
-          const safeCat = (slide.category || `SLIDE ${index + 1}`).replace(/[<>&"]/g, '').slice(0, 20);
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450">
-            <defs>
-              <linearGradient id="bg${index}" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#${activeTpl.bgHex}"/>
-                <stop offset="100%" stop-color="#${activeTpl.bgSecondaryHex}"/>
-              </linearGradient>
-              <radialGradient id="glow${index}" cx="78%" cy="25%" r="55%">
-                <stop offset="0%" stop-color="#${activeTpl.accentHex}" stop-opacity="0.45"/>
-                <stop offset="100%" stop-color="#${activeTpl.accentHex}" stop-opacity="0"/>
-              </radialGradient>
-            </defs>
-            <rect width="800" height="450" fill="url(#bg${index})"/>
-            <rect width="800" height="450" fill="url(#glow${index})"/>
-            <circle cx="630" cy="140" r="115" fill="none" stroke="#${activeTpl.accentHex}" stroke-opacity="0.35" stroke-width="2"/>
-            <circle cx="630" cy="140" r="72" fill="#${activeTpl.accentHex}" fill-opacity="0.18"/>
-            <path d="M0 360 Q 220 290 420 350 T 800 320 L 800 450 L 0 450 Z" fill="#${activeTpl.accentHex}" fill-opacity="0.16"/>
-            <rect x="48" y="135" width="120" height="28" rx="14" fill="#${activeTpl.badgeBgHex}"/>
-            <text x="108" y="153" text-anchor="middle" fill="#${activeTpl.badgeTextHex}" font-family="Segoe UI,sans-serif" font-size="12" font-weight="700">${safeCat}</text>
-            <text x="48" y="210" fill="#${activeTpl.titleHex}" font-family="Segoe UI,sans-serif" font-size="30" font-weight="800">${safeTitle}</text>
-            <rect x="48" y="232" width="84" height="4" rx="2" fill="#${activeTpl.accentHex}"/>
-          </svg>`;
-          slide.imageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+          const fallbackUrl = getCuratedTopicImageUrl(prompt, slide.title, index);
+          slide.imageUrl = fallbackUrl;
           slide.imageCaption = slide.title;
+          try {
+            const imgRes = await fetch(fallbackUrl, { signal: AbortSignal.timeout(2500) });
+            if (imgRes.ok) {
+              const imgBlob = await imgRes.blob();
+              slide.imageDataBase64 = await blobToBase64(imgBlob);
+            }
+          } catch {
+            // Keep HTTPS imageUrl for browser preview even if CORS/offline blocks base64 fetch
+          }
         }
       })
     );

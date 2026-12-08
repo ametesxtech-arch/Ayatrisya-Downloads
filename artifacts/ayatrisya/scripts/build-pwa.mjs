@@ -78,6 +78,7 @@ const API_BASE_PATH = new URL("./api", self.registration.scope).pathname.replace
 const isApiRequest = (pathname) => pathname === "/api" || pathname.startsWith("/api/") || pathname === API_BASE_PATH || pathname.startsWith(API_BASE_PATH + "/");
 
 self.addEventListener("install", (event) => {
+  self.skipWaiting();
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)));
 });
 

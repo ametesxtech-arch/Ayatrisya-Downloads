@@ -65,6 +65,7 @@ export function ItemCollection({ kind, tag, eyebrow, heading, description, noun,
           tags: tag ? [tag, 'ai-generated'] : ['ai-generated'],
           onProgress: (p: PresentationGenerationProgress) => {
             if (p.step === 'planning') setAiStatus('Planning slide narrative and outlines…');
+            else if (p.step === 'generating_slides') setAiStatus(p.currentSlideTitle || `Generating slide visual ${p.completedSlides + 1}/${p.totalSlides}…`);
             else if (p.step === 'saving') setAiStatus('Saving deck to local workspace…');
           },
         });
