@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-export const MAX_FILE_SIZE = Number(process.env.AYATRISYA_MAX_UPLOAD_BYTES) || 623 * 1024 * 1024; // 623 MB max limit
-export const MAX_AGGREGATE_UPLOAD_SIZE = 1246 * 1024 * 1024; // 1,246 MB aggregate limit
+export const MAX_FILE_SIZE = Number(process.env.AYATRISYA_MAX_UPLOAD_BYTES) || 800 * 1024 * 1024; // 800 MB max limit
+export const MAX_AGGREGATE_UPLOAD_SIZE = 800 * 1024 * 1024; // 800 MB aggregate limit
 export const MAX_CHUNK_SIZE = 15 * 1024 * 1024; // 15 MB max per chunk
 export const SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour TTL
 export const MAX_GLOBAL_STAGING_BYTES = 2500 * 1024 * 1024; // 2.5 GB global buffer cap

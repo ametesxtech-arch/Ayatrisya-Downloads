@@ -599,7 +599,7 @@ export class AyatrisyaModelClient implements ModelTransport {
         }
         requestPayload = {
           model: remoteModel || "claude-3-5-sonnet-20241022",
-          max_tokens: 4096,
+          max_tokens: 16384,
           messages: converted,
           system: systemText || undefined,
         };

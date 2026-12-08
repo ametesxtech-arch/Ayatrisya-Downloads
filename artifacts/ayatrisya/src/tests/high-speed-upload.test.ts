@@ -1,19 +1,24 @@
 import { describe, it, expect, vi } from 'vitest';
-import { MAX_FILE_BYTES, validateFile, validateFilesBatch } from '@/storage/files';
+import { MAX_FILE_BYTES, MAX_ATTACHMENTS_COUNT, validateFile, validateFilesBatch } from '@/storage/files';
 import { uploadFileHighSpeed, type UploadProgressSnapshot } from '@/lib/high-speed-upload';
 
-describe('Ayatrisya High-Speed 623 MB Upload Pipeline', () => {
-  it('enforces 623 MB per-file limit and 1,246 MB aggregate limit', () => {
-    expect(MAX_FILE_BYTES).toBe(623 * 1024 * 1024);
+describe('Ayatrisya High-Speed 800 MB Upload Pipeline', () => {
+  it('enforces 800 MB per-file / aggregate limit and max 10 files per batch', () => {
+    expect(MAX_FILE_BYTES).toBe(800 * 1024 * 1024);
+    expect(MAX_ATTACHMENTS_COUNT).toBe(10);
     expect(() => validateFile({ name: 'video.mp4', size: MAX_FILE_BYTES, type: 'video/mp4' })).not.toThrow();
-    expect(() => validateFile({ name: 'too-big.mp4', size: MAX_FILE_BYTES + 1, type: 'video/mp4' })).toThrow(/623 MB/);
+    expect(() => validateFile({ name: 'too-big.mp4', size: MAX_FILE_BYTES + 1, type: 'video/mp4' })).toThrow(/800 MB/);
     expect(() =>
       validateFilesBatch([
-        { name: 'a.mp4', size: MAX_FILE_BYTES, type: 'video/mp4' },
-        { name: 'b.mp4', size: MAX_FILE_BYTES, type: 'video/mp4' },
-        { name: 'c.mp4', size: 1024, type: 'video/mp4' },
+        { name: 'a.mp4', size: 450 * 1024 * 1024, type: 'video/mp4' },
+        { name: 'b.mp4', size: 450 * 1024 * 1024, type: 'video/mp4' },
       ]),
-    ).toThrow(/1,246 MB/);
+    ).toThrow(/800 MB/);
+    expect(() =>
+      validateFilesBatch(
+        Array.from({ length: 11 }, (_, i) => ({ name: `photo-${i}.png`, size: 1024, type: 'image/png' })),
+      ),
+    ).toThrow(/10 files/);
   });
 
   it('uses single-request direct upload for small files (2.2 MB / 6.5 MB) with real progress', async () => {

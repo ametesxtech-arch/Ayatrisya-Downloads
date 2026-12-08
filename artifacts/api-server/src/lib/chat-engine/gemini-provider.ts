@@ -226,7 +226,7 @@ ${augmentedSystemPrompt || ""}`;
       contents,
       generationConfig: {
         temperature: mode === "Savage" ? 0.9 : mode === "Joke" ? 0.85 : request.model === "v2-best" ? 0.4 : 0.7,
-        maxOutputTokens: 8192,
+        maxOutputTokens: 16384,
       },
     };
 

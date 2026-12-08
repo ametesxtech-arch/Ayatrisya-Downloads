@@ -58,7 +58,7 @@ router.post("/uploads/init", async (req: Request, res: Response) => {
       fileName: session.fileName,
       fileSize: session.fileSize,
       totalChunks: session.totalChunks,
-      maxFileSize: 623 * 1024 * 1024,
+      maxFileSize: 800 * 1024 * 1024,
       status: session.status,
     });
   } catch (err: any) {

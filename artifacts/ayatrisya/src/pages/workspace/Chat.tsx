@@ -28,6 +28,7 @@ import { applyPersonalization } from '@/ai/personalization';
 import { useCaps, usePrefs } from '@/hooks/use-prefs';
 import { useAuth } from '@/integrations/firebase/AuthProvider';
 import { MAX_UPLOAD, ago, errMsg, formatBytes } from '@/lib/format';
+import { MAX_AGGREGATE_UPLOAD_BYTES, MAX_ATTACHMENTS_COUNT } from '@/storage/files';
 import { ActionMenu } from '@/components/Menus';
 import { useConvActions } from '@/hooks/use-conv-actions';
 import type { ChatMode, Message } from '@/storage/types';
@@ -862,10 +863,34 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
     finally { savingRef.current = false; setSaving(false); }
   }
 
+  function addPendingFiles(incoming: File[]) {
+    if (!incoming.length) return;
+    setFiles((prev) => {
+      const next = [...prev];
+      let totalBytes = next.reduce((sum, item) => sum + item.size, 0);
+      for (const f of incoming) {
+        if (next.length >= MAX_ATTACHMENTS_COUNT) {
+          notify(`You can attach up to ${MAX_ATTACHMENTS_COUNT} photos or files per message.`);
+          break;
+        }
+        if (f.size > MAX_UPLOAD) {
+          notify(`${f.name} is ${formatBytes(f.size)}; the limit is ${formatBytes(MAX_UPLOAD)}.`);
+          continue;
+        }
+        if (totalBytes + f.size > MAX_AGGREGATE_UPLOAD_BYTES) {
+          notify(`${f.name} exceeds the ${formatBytes(MAX_AGGREGATE_UPLOAD_BYTES)} total attachment limit.`);
+          continue;
+        }
+        next.push(f);
+        totalBytes += f.size;
+      }
+      return next;
+    });
+  }
+
   function pick(fl: FileList | null) {
-    const ok: File[] = [];
-    for (const f of Array.from(fl ?? [])) { if (f.size > MAX_UPLOAD) notify(`${f.name} is ${formatBytes(f.size)}; the limit is ${formatBytes(MAX_UPLOAD)}.`); else ok.push(f); }
-    setFiles((p) => [...p, ...ok]); if (fileRef.current) fileRef.current.value = '';
+    addPendingFiles(Array.from(fl ?? []));
+    if (fileRef.current) fileRef.current.value = '';
   }
 
   const attMap = new Map((atts.data ?? []).map((a) => [a.id, a]));
@@ -1196,7 +1221,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
         <div className="chat-composer-dock safe-b shrink-0 z-10 sticky bottom-0 bg-[#101116]/80 backdrop-blur-md px-3 pt-3 pb-3 sm:px-6">
           <div className="chat-composer-wrap chat-fluid-column">
             {id && !available && <p className="chat-model-footnote" data-testid="status-model-local-only">Selected model unavailable. New messages are saved locally and not sent.</p>}
-            {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Max 623 MB per file · Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
+            {files.length > 0 && <div className="chat-attachments" data-testid="list-pending-attachments">{files.map((f, i) => <span key={`${f.name}-${i}`} className="chat-attachment"><Paperclip size={13} /><span className="truncate">{f.name}</span><span className="shrink-0">{formatBytes(f.size)}</span><button type="button" aria-label={`Remove ${f.name}`} data-testid={`button-remove-attachment-${i}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><X size={14} /></button></span>)}<span className="chat-attachment-note">Max {MAX_ATTACHMENTS_COUNT} files within 800 MB total ({files.length}/{MAX_ATTACHMENTS_COUNT}) · Attachments will be analyzed by Ayatrisya's vision and document engine when you send.</span></div>}
             <div className="chat-composer flex flex-col p-2.5 sm:p-2 rounded-2xl relative shadow-xl" data-testid="chat-composer">
               {/* TOP: Full-width Textarea */}
               <div className="w-full flex-1 min-h-[44px]">
@@ -1218,7 +1243,7 @@ function ChatContent({ path, goto, notify }: { path: string; goto: (h: string) =
                         }
                       }
                       if (pastedFiles.length > 0) {
-                        setFiles((prev) => [...prev, ...pastedFiles]);
+                        addPendingFiles(pastedFiles);
                       }
                     }
                   }}

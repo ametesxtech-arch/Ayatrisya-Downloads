@@ -210,7 +210,7 @@ export class HfChatProvider {
           body: JSON.stringify({
             model: modelId,
             messages: messages.map((m) => ({ role: m.role, content: m.content })),
-            max_tokens: 2048,
+            max_tokens: 8192,
             temperature: request.mode === "Savage" ? 0.9 : request.mode === "Joke" ? 0.85 : 0.7,
             stream: Boolean(streamHandler && request.stream),
           }),

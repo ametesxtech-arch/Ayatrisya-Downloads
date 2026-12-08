@@ -93,7 +93,7 @@ Guidelines:
         messages: cfMessages,
         stream: Boolean(stream && streamHandler),
         temperature: mode === "Savage" ? 0.9 : 0.7,
-        max_tokens: 4096,
+        max_tokens: 8192,
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });

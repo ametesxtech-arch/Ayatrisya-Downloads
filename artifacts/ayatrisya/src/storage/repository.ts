@@ -142,7 +142,7 @@ export class LocalRepository {
     await this.put("conversations", { ...conv, contextSummary: summary ?? null } as Conversation);
   }
   async addMessage(conversationId: string, content: string, role: "user" | "assistant" = "user", attachmentIds: string[] = []): Promise<Message> {
-    if (content.length > 100000 || (!content.trim() && !attachmentIds.length)) throw new Error("Enter a message of up to 100,000 characters.");
+    if (content.length > 500000 || (!content.trim() && !attachmentIds.length)) throw new Error("Enter a message of up to 500,000 characters.");
     return operations.atomic(this,["conversations","messages","attachments"],async(tx,owner)=>{
       const conversation=await tx.objectStore("conversations").get([owner,conversationId]);if(!conversation)throw new Error("Conversation not found.");
       for(const id of attachmentIds)if(!await tx.objectStore("attachments").get([owner,id]))throw new Error("An attachment is no longer available locally.");
@@ -176,8 +176,8 @@ export class LocalRepository {
     modelId?: ModelId;
   }): Promise<Message> {
     const attachmentIds = params.attachmentIds ?? [];
-    if (params.content.length > 100000 || (!params.content.trim() && !attachmentIds.length)) {
-      throw new Error("Enter a message of up to 100,000 characters.");
+    if (params.content.length > 500000 || (!params.content.trim() && !attachmentIds.length)) {
+      throw new Error("Enter a message of up to 500,000 characters.");
     }
     return operations.atomic(this, ["conversations", "messages", "attachments"], async (tx, owner) => {
       const conversation = await tx.objectStore("conversations").get([owner, params.conversationId]);
@@ -222,7 +222,7 @@ export class LocalRepository {
   async editMessage(id: string, content: string) {
     const message = await this.get<Message>("messages", id);
     if (!message || message.role !== "user") throw new Error("Only your own stored messages can be edited.");
-    if (!content.trim() || content.length > 100000) throw new Error("Enter a nonempty message of up to 100,000 characters.");
+    if (!content.trim() || content.length > 500000) throw new Error("Enter a nonempty message of up to 500,000 characters.");
     await this.put("messages", { ...message, content, updatedAt: timestamp() } as Message);
   }
   async deleteConversation(id: string) {

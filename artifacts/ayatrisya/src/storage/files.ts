@@ -1,5 +1,6 @@
-export const MAX_FILE_BYTES = 623 * 1024 * 1024; // 623 MB per file
-export const MAX_AGGREGATE_UPLOAD_BYTES = 1246 * 1024 * 1024; // 1,246 MB aggregate batch limit
+export const MAX_FILE_BYTES = 800 * 1024 * 1024; // 800 MB per file
+export const MAX_AGGREGATE_UPLOAD_BYTES = 800 * 1024 * 1024; // 800 MB total batch limit
+export const MAX_ATTACHMENTS_COUNT = 10; // Max 10 photos/files per batch
 export const allowedExtensions = new Set([
   "txt", "md", "csv", "json", "pdf", "docx", "xlsx", "pptx",
   "png", "jpg", "jpeg", "gif", "webp",
@@ -11,17 +12,20 @@ export function validateFile(file: Pick<File, "name" | "size" | "type">) {
   const extension = file.name.split(".").at(-1)?.toLowerCase() ?? "";
   if (!allowedExtensions.has(extension)) throw new Error("Unsupported file type. Use text, document, image, audio, video, or a supported 3D/code/archive file.");
   if (file.size <= 0) throw new Error("The selected file is empty.");
-  if (file.size > MAX_FILE_BYTES) throw new Error("Files must be 623 MB or smaller. Nothing was stored.");
+  if (file.size > MAX_FILE_BYTES) throw new Error("Files must be 800 MB or smaller. Nothing was stored.");
   if (/javascript|html|svg|executable/i.test(file.type)) throw new Error("Active HTML, SVG, scripts, and executable files are not supported.");
 }
 export function validateFilesBatch(files: Array<Pick<File, "name" | "size" | "type">>) {
+  if (files.length > MAX_ATTACHMENTS_COUNT) {
+    throw new Error(`You can attach up to ${MAX_ATTACHMENTS_COUNT} files per message.`);
+  }
   let total = 0;
   for (const f of files) {
     validateFile(f);
     total += f.size;
   }
   if (total > MAX_AGGREGATE_UPLOAD_BYTES) {
-    throw new Error("Total selected attachments exceed the 1,246 MB aggregate limit.");
+    throw new Error("Total selected attachments exceed the 800 MB limit.");
   }
 }
 export function safeFilename(name: string) {
