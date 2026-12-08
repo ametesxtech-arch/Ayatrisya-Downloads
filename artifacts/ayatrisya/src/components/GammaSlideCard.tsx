@@ -347,34 +347,55 @@ export function GammaSlideCard({
         ) : (
           <div className="flex h-full flex-col justify-center">
             {renderHeader()}
-            <div className={`grid gap-3 ${slide.imageUrl ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
-              {(bullets.length > 0 ? bullets : [slide.body || 'Structured slide overview']).slice(0, 3).map((l, i) => (
-                <div
-                  key={i}
-                  className="rounded-xl border p-4 text-xs shadow-sm flex flex-col justify-between"
-                  style={cardSurfaceStyle}
-                >
-                  <div>
-                    <span
-                      className="inline-block font-mono text-[10px] font-bold mb-2 uppercase"
-                      style={{ color: `#${template.accentHex}` }}
+            {slide.imageUrl ? (
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 flex-1 items-center min-h-0">
+                <div className="sm:col-span-7 flex flex-col gap-2.5">
+                  {(bullets.length > 0 ? bullets : [slide.body]).slice(0, 4).map((l, i) => (
+                    <div
+                      key={i}
+                      className="rounded-xl border px-4 py-3 text-xs shadow-sm flex items-start gap-3"
+                      style={cardSurfaceStyle}
                     >
-                      0{i + 1} · Insight
-                    </span>
-                    <p className="leading-relaxed font-medium">{l}</p>
-                  </div>
+                      <span
+                        className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-bold"
+                        style={{ background: `#${template.badgeBgHex}`, color: `#${template.badgeTextHex}` }}
+                      >
+                        {i + 1}
+                      </span>
+                      <p className="leading-relaxed font-medium">{l}</p>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {slide.imageUrl && (
-                <div className="rounded-xl overflow-hidden border shadow-md" style={{ borderColor: `#${template.cardBorderHex}` }}>
+                <div className="sm:col-span-5 h-full max-h-60">
                   <img
                     src={slide.imageUrl}
                     alt={slide.imageCaption || slide.title}
-                    className="w-full h-full min-h-32 max-h-48 object-cover"
+                    className="w-full h-full object-cover rounded-xl border shadow-lg"
+                    style={{ borderColor: `#${template.cardBorderHex}` }}
                   />
                 </div>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-3">
+                {(bullets.length > 0 ? bullets : [slide.body]).slice(0, 3).map((l, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl border p-4 text-xs shadow-sm flex flex-col justify-between"
+                    style={cardSurfaceStyle}
+                  >
+                    <div>
+                      <span
+                        className="inline-flex size-5 items-center justify-center rounded-md font-mono text-[10px] font-bold mb-2"
+                        style={{ background: `#${template.badgeBgHex}`, color: `#${template.badgeTextHex}` }}
+                      >
+                        0{i + 1}
+                      </span>
+                      <p className="leading-relaxed font-medium">{l}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
