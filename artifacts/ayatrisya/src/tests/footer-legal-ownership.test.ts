@@ -25,7 +25,7 @@ describe('Ayatrisya Real Footer, Legal Pages & AMETESX Ownership System Suite', 
     expect(allText).toContain('Cloudflare Workers AI');
     expect(allText).toContain('Google Cloud Gemini');
     expect(allText).toContain('Replit-Style Canvas IDE');
-    expect(allText).toContain('Gamma-Style Presentation Engine');
+    expect(allText).toContain('Ayatrisya Presentation Engine');
   });
 
   // Test 3: Privacy policy accurately describes local storage and external cloud requests

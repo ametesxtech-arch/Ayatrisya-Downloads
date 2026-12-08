@@ -482,8 +482,8 @@ export function SlideEditor({
   const [projectId, setProjectId] = useState(item.projectId);
   const [slides, setSlides] = useState<Slide[]>(() => parseSlides(item.content));
   const [sel, setSel] = useState(0);
-  const [deckMode, setDeckMode] = useState<'gamma-deck' | 'editor'>(() =>
-    item.tags.includes('ai-generated') && slides.length > 1 ? 'gamma-deck' : 'editor'
+  const [deckMode, setDeckMode] = useState<'deck-view' | 'editor'>(() =>
+    item.tags.includes('ai-generated') && slides.length > 1 ? 'deck-view' : 'editor'
   );
   const [isPresenting, setIsPresenting] = useState(false);
   const [templateId, setTemplateId] = useState<string>(() => slides[0]?.templateId || 'tpl-001');
@@ -659,14 +659,14 @@ export function SlideEditor({
               <div className="flex items-center rounded-lg border border-white/10 bg-white/[.04] p-0.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setDeckMode('gamma-deck')}
+                  onClick={() => setDeckMode('deck-view')}
                   className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
-                    deckMode === 'gamma-deck' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                    deckMode === 'deck-view' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
-                  data-testid="button-mode-gamma-deck"
+                  data-testid="button-mode-deck-view"
                 >
                   <LayoutGrid size={12} />
-                  Gamma Deck
+                  Deck View
                 </button>
                 <button
                   type="button"
@@ -862,8 +862,8 @@ export function SlideEditor({
             </label>
           </div>
 
-          {deckMode === 'gamma-deck' ? (
-            <div className="mt-4 space-y-6" data-testid="gamma-deck-scroll">
+          {deckMode === 'deck-view' ? (
+            <div className="mt-4 space-y-6" data-testid="deck-view-scroll">
               {slides.map((slideItem, sIdx) => (
                 <GammaSlideCard
                   key={slideItem.id}

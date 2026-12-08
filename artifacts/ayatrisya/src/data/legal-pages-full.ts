@@ -17,7 +17,7 @@ export const fullProductPage: PublicLegalPage = {
         'Universal Interactive Response Engine: Markdown responses automatically render interactive quizzes, sortable and filterable data tables, metric progress charts, and multi-step forms.',
         'High-Speed Streaming AI: Powered by Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct) and Google Cloud Gemini models for low-latency streaming responses.',
         'Replit-Style Canvas IDE: Dedicated full-screen development workspace with multi-file tabs, live preview, syntax highlighting, and project export.',
-        'Gamma-Style Presentation Engine: Multi-theme (.pptx) generator creating valid Microsoft Office OpenXML decks with SmartArt card grids, callouts, and badge headers.',
+        'Ayatrisya Presentation Engine: Multi-theme (.pptx) generator creating valid Microsoft Office OpenXML decks with SmartArt card grids, callouts, and badge headers.',
         'Instant Multi-Format Export: Download any assistant response directly as Microsoft Word (.docx), PDF, or .ZIP package.',
       ],
     },

@@ -211,7 +211,7 @@ function parseDeckJsonStrict(raw: string): {
 }
 
 /**
- * Plans and writes structured Gamma-AI-grade presentations using real web research,
+ * Plans and writes structured Ayatrisya presentations using real web research,
  * real AI content generation (zero mock content), and real web/AI-generated photography.
  */
 export async function generatePresentationFromPrompt(
@@ -259,7 +259,7 @@ export async function generatePresentationFromPrompt(
           .join('\n')}`
       : '';
 
-  const planPrompt = `You are the Ayatrisya Gamma-Grade Presentation Architect. Create a deeply informative, real, executive presentation for:
+  const planPrompt = `You are the Ayatrisya Presentation Architect. Create a deeply informative, real, executive presentation for:
 "${prompt}"
 
 EXACT Target slide count: ${effectiveSlideCount} slides (return EXACTLY ${effectiveSlideCount} slides in the "slides" array).
@@ -267,7 +267,7 @@ ${researchContext}
 
 Design & Content Rules:
 1. NEVER use generic filler or placeholder numbers. Every headline, bullet, metric, timeline, comparison, and table MUST contain real, topic-accurate, specific facts about "${prompt}".
-2. Use diverse Gamma layouts from: "title", "image-focus", "metrics", "comparison", "two-column", "timeline", "process", "table", "card-grid", "conclusion".
+2. Use diverse modern slide layouts from: "title", "image-focus", "metrics", "comparison", "two-column", "timeline", "process", "table", "card-grid", "conclusion".
    - For "metrics": provide 3 real quantitative facts in "metrics": [{"value":"...","label":"...","trend":"..."}].
    - For "comparison" or "two-column": provide "columns": {"leftTitle":"...","leftBody":"...","rightTitle":"...","rightBody":"..."}.
    - For "timeline" or "process": provide 3 stages in "timeline": [{"step":"01","title":"...","description":"..."}].
@@ -425,7 +425,7 @@ Return ONLY valid JSON:
 
   return {
     title: parsedData.title,
-    themeDescription: parsedData.themeDescription || 'Gamma Presentation',
+    themeDescription: parsedData.themeDescription || 'Ayatrisya Presentation',
     slides,
     slidesJson: jsonContent,
     item: savedItem,
