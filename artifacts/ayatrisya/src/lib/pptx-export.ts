@@ -1053,16 +1053,44 @@ export function generatePptx(
   return createZip(entries);
 }
 
+async function resolveRemoteImagesForPptx(slides: Slide[]): Promise<Slide[]> {
+  return Promise.all(
+    slides.map(async (s) => {
+      if (s.imageDataBase64 || !s.imageUrl || !/^https?:\/\//i.test(s.imageUrl)) {
+        return s;
+      }
+      try {
+        const res = await fetch(s.imageUrl, { signal: AbortSignal.timeout(3000) });
+        if (!res.ok) return s;
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(String(reader.result || ''));
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl.startsWith('data:image/')) {
+          return { ...s, imageUrl: dataUrl };
+        }
+      } catch {
+        // Ignore CORS/network errors for individual remote images
+      }
+      return s;
+    })
+  );
+}
+
 /**
  * Downloads a generated PPTX presentation file in the user's browser.
  */
-export function downloadPptx(
+export async function downloadPptx(
   title: string,
   slides: Slide[],
   filename?: string,
   options: { theme?: PresentationTheme; template?: PresentationTemplate } = {}
 ) {
-  const bytes = generatePptx(title, slides, options);
+  const preparedSlides = await resolveRemoteImagesForPptx(slides);
+  const bytes = generatePptx(title, preparedSlides, options);
   const check = validateExportArtifact('pptx', bytes);
   if (!check.valid) {
     throw new Error(`PPTX validation failed: ${check.errors.join('; ')}`);

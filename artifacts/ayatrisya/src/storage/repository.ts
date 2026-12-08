@@ -261,7 +261,7 @@ export class LocalRepository {
     if (input.id && !old) throw new Error("Item no longer exists.");
     if (input.projectId && !await tx.objectStore("projects").get([owner,input.projectId])) throw new Error("Project not found.");
     if (!["note","document","presentation","file","task","code"].includes(input.kind)) throw new Error("Unsupported item kind.");
-    if ((input.content?.length ?? 0) > 2000000) throw new Error("Text content must be smaller than 2 million characters.");
+    if ((input.content?.length ?? 0) > 15000000) throw new Error("Text content must be smaller than 15 million characters.");
     if(input.tags&&(input.tags.length>30||input.tags.some(tag=>typeof tag!=="string"||tag.length>100)))throw new Error("Use up to 30 tags, at most 100 characters each.");
     const item: ProjectItem = { ...this.base(), ...old, ...input,ownerId:owner, id: old?.id ?? this.base().id, title: checkedTitle(input.title), content: input.content ?? old?.content ?? "", projectId: input.projectId === undefined ? old?.projectId ?? null : input.projectId, tags: input.tags ?? old?.tags ?? [], updatedAt: timestamp() };
     if(item.attachmentId){

@@ -4,7 +4,7 @@ import { defaultPreferences } from "./types";
 import { safeFilename, validateFile, validateFileBytes } from "./files";
 import { stores, type StoreName } from "./database";
 
-const text = z.string().max(2000000);
+const text = z.string().max(15000000);
 const base = { id: z.string().min(1).max(200), ownerId: z.string().max(200), createdAt: z.string().datetime(), updatedAt: z.string().datetime() };
 const tags = z.array(z.string().max(100)).max(30);
 const ref = z.string().min(1).max(200);

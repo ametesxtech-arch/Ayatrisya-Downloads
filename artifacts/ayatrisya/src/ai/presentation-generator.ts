@@ -354,13 +354,12 @@ Return ONLY valid JSON:
         try {
           const generated = await modelClient.generateImage(`${slide.title}, ${imgQuery}, editorial photography`, {
             model,
-            format: 'PNG',
+            format: 'JPEG',
             aspectRatio: '16:9',
             signal,
           });
           const base64 = await blobToBase64(generated.blob);
-          slide.imageDataBase64 = base64;
-          slide.imageUrl = `data:${generated.blob.type || 'image/png'};base64,${base64}`;
+          slide.imageUrl = `data:${generated.blob.type || 'image/jpeg'};base64,${base64}`;
           slide.imageCaption = slide.title;
           return;
         } catch {
@@ -377,15 +376,6 @@ Return ONLY valid JSON:
         if (!slide.source) {
           slide.source = `Image: ${webCandidate.source}`;
         }
-        try {
-          const imgRes = await fetch(webCandidate.url, { signal: AbortSignal.timeout(2500) });
-          if (imgRes.ok) {
-            const imgBlob = await imgRes.blob();
-            slide.imageDataBase64 = await blobToBase64(imgBlob);
-          }
-        } catch {
-          // Keep HTTPS URL for browser rendering even if CORS restricts base64 conversion
-        }
         return;
       }
 
@@ -394,13 +384,12 @@ Return ONLY valid JSON:
         try {
           const generated = await modelClient.generateImage(`${slide.title}, ${imgQuery}, editorial photography`, {
             model,
-            format: 'PNG',
+            format: 'JPEG',
             aspectRatio: '16:9',
             signal,
           });
           const base64 = await blobToBase64(generated.blob);
-          slide.imageDataBase64 = base64;
-          slide.imageUrl = `data:${generated.blob.type || 'image/png'};base64,${base64}`;
+          slide.imageUrl = `data:${generated.blob.type || 'image/jpeg'};base64,${base64}`;
           slide.imageCaption = slide.title;
         } catch {
           // Leave slide clean without fake SVG box if neither web nor AI image is reachable
