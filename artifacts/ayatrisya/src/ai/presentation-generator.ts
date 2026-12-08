@@ -2,7 +2,7 @@ import { modelClient } from '@/ai/client';
 import { repository } from '@/storage/repository';
 import type { Slide, SlideLayout, SlideMetric, SlideTimelineStep, SlideTable } from '@/lib/pptx-export';
 import { slidesToJson } from '@/components/ItemEditors';
-import { PRESENTATION_TEMPLATES } from '@/lib/presentation-templates';
+import { PRESENTATION_TEMPLATES, getPresentationTemplateById } from '@/lib/presentation-templates';
 import type { ProjectItem } from '@/storage/types';
 
 export interface GeneratedPresentationResult {
@@ -202,46 +202,55 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
       source?: string;
       metrics?: SlideMetric[];
       timeline?: SlideTimelineStep[];
+      columns?: { leftTitle?: string; leftBody: string; rightTitle?: string; rightBody: string };
       table?: SlideTable;
     }>;
   };
 
   try {
     const cleaned = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
-    parsedData = JSON.parse(cleaned);
+    const jsonBlock = cleaned.match(/\{[\s\S]*\}/)?.[0] || cleaned;
+    parsedData = JSON.parse(jsonBlock);
   } catch {
+    const topicTitle = prompt.slice(0, 52) || 'Ayatrisya Presentation';
     parsedData = {
-      title: prompt.slice(0, 50) || 'Ayatrisya Presentation',
-      themeDescription: 'Modern dark presentation',
+      title: topicTitle,
+      themeDescription: 'Gamma-style editorial deck',
       slides: [
-        { title: prompt.slice(0, 50), body: 'Executive Strategic Deck', layout: 'title' },
-        { title: 'Core Objectives', body: '• Context and strategic background\n• Key architectural pillars\n• Operational boundaries', layout: 'card-grid' },
+        { title: topicTitle, body: 'Visual Overview, Key Insights & Sources', layout: 'title', category: 'OVERVIEW', source: 'Source: Editorial Synthesis' },
+        { title: 'Core Landscape & Visual Context', body: `• Strategic overview of ${topicTitle}\n• Primary drivers and real-world impact\n• Modern design and engineering breakthroughs`, layout: 'image-focus', category: 'CONTEXT', source: 'Source: Industry Research' },
         {
-          title: 'Target Performance Metrics',
-          body: 'Measured quantitative improvements',
-          layout: 'metrics',
-          metrics: [
-            { value: '99.99%', label: 'System Uptime', trend: 'Reliable' },
-            { value: '<15ms', label: 'Response Latency', trend: 'Instant' },
-            { value: '5x', label: 'Efficiency Gain', trend: 'Optimized' },
-          ],
+          title: 'Key Comparative Dimensions',
+          body: 'Side-by-side perspective',
+          layout: 'comparison',
+          category: 'ANALYSIS',
+          columns: {
+            leftTitle: 'Traditional Approach',
+            leftBody: 'Legacy architectures with higher overhead and slower iteration.',
+            rightTitle: 'Modern Evolution',
+            rightBody: 'High-efficiency, sustainable, and intelligent systems.',
+          },
+          source: 'Source: Technical Benchmarks',
         },
         {
-          title: 'Delivery Sequence',
-          body: 'Implementation roadmap',
+          title: 'Evolution & Milestones',
+          body: 'Chronological progression',
           layout: 'timeline',
+          category: 'TIMELINE',
           timeline: [
-            { step: '01', title: 'Architecture', description: 'Domain model setup' },
-            { step: '02', title: 'Verification', description: 'Testing & export checks' },
-            { step: '03', title: 'Deployment', description: 'Global release' },
+            { step: '01', title: 'Foundation', description: 'Early breakthroughs and core standards' },
+            { step: '02', title: 'Acceleration', description: 'Mainstream adoption and scaling' },
+            { step: '03', title: 'Next Horizon', description: 'Autonomous & sustainable future' },
           ],
+          source: 'Source: Historical Archive',
         },
-        { title: 'Conclusion & Next Steps', body: 'Immediate milestones and operational sign-off.', layout: 'conclusion' },
+        { title: 'Key Takeaways & Conclusion', body: `• Clear strategic direction for ${topicTitle}\n• Measurable impact and adoption\n• Actionable next steps`, layout: 'conclusion', category: 'SUMMARY', source: 'Source: Executive Summary' },
       ],
     };
   }
 
   const rawSlides = parsedData.slides.slice(0, effectiveSlideCount);
+  const activeTpl = getPresentationTemplateById(defaultTemplateId);
   const slides: Slide[] = rawSlides.map((s) => ({
     id: crypto.randomUUID(),
     title: String(s.title || 'Untitled Slide'),
@@ -253,6 +262,7 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
     templateId: defaultTemplateId,
     metrics: s.metrics,
     timeline: s.timeline,
+    columns: s.columns,
     table: s.table,
   }));
 
@@ -281,8 +291,29 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
           slide.imageUrl = `data:${generated.blob.type || 'image/png'};base64,${base64}`;
           slide.imageCaption = slide.title;
         } catch {
-          // Graceful visual fallback SVG banner if cloud image endpoint is offline
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e1b4b"/><stop offset="100%" stop-color="#7c3aed"/></linearGradient></defs><rect width="800" height="450" fill="url(#g)"/><circle cx="650" cy="120" r="140" fill="#ffffff14"/><text x="48" y="230" fill="#f8fafc" font-family="Segoe UI,sans-serif" font-size="30" font-weight="700">${slide.title.replace(/[<>&"]/g, '').slice(0, 40)}</text></svg>`;
+          const safeTitle = slide.title.replace(/[<>&"]/g, '').slice(0, 34);
+          const safeCat = (slide.category || `SLIDE ${index + 1}`).replace(/[<>&"]/g, '').slice(0, 20);
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450">
+            <defs>
+              <linearGradient id="bg${index}" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#${activeTpl.bgHex}"/>
+                <stop offset="100%" stop-color="#${activeTpl.bgSecondaryHex}"/>
+              </linearGradient>
+              <radialGradient id="glow${index}" cx="78%" cy="25%" r="55%">
+                <stop offset="0%" stop-color="#${activeTpl.accentHex}" stop-opacity="0.45"/>
+                <stop offset="100%" stop-color="#${activeTpl.accentHex}" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <rect width="800" height="450" fill="url(#bg${index})"/>
+            <rect width="800" height="450" fill="url(#glow${index})"/>
+            <circle cx="630" cy="140" r="115" fill="none" stroke="#${activeTpl.accentHex}" stroke-opacity="0.35" stroke-width="2"/>
+            <circle cx="630" cy="140" r="72" fill="#${activeTpl.accentHex}" fill-opacity="0.18"/>
+            <path d="M0 360 Q 220 290 420 350 T 800 320 L 800 450 L 0 450 Z" fill="#${activeTpl.accentHex}" fill-opacity="0.16"/>
+            <rect x="48" y="135" width="120" height="28" rx="14" fill="#${activeTpl.badgeBgHex}"/>
+            <text x="108" y="153" text-anchor="middle" fill="#${activeTpl.badgeTextHex}" font-family="Segoe UI,sans-serif" font-size="12" font-weight="700">${safeCat}</text>
+            <text x="48" y="210" fill="#${activeTpl.titleHex}" font-family="Segoe UI,sans-serif" font-size="30" font-weight="800">${safeTitle}</text>
+            <rect x="48" y="232" width="84" height="4" rx="2" fill="#${activeTpl.accentHex}"/>
+          </svg>`;
           slide.imageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
           slide.imageCaption = slide.title;
         }
