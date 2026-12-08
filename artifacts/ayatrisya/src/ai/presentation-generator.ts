@@ -82,15 +82,23 @@ interface WebResearchResult {
   imageUrls: Array<{ url: string; source: string; title: string }>;
 }
 
+function extractCoreTopic(prompt: string): string {
+  const cleaned = prompt
+    .replace(/\b(make|create|generate|build|design|write|prepare|give|me|please|can|you|i|want|need|also|add|some|more|texts?|detailed|explanations?|explain|images?|pictures?|photos?|visuals?|sources?|citations?|in\s+between|pages?|slides?|ppt|pptx|presentation|deck|about|on|for|with|and|of|the|a|an)\b/gi, ' ')
+    .replace(/\b\d+\b/g, ' ')
+    .replace(/[^\w\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || prompt.trim();
+}
+
 /**
- * Fetches real, factual web summaries and real high-resolution photographs
- * from Wikipedia and Wikimedia Commons (CORS-enabled, zero mock data).
+ * Fetches real, factual web summaries and clean topic-matched photographs
+ * from Wikipedia (filtering out diagrams, icons, logos, and unrelated hits).
  */
 async function fetchRealWebResearch(query: string, signal?: AbortSignal): Promise<WebResearchResult> {
-  const cleanQuery = query
-    .replace(/\b(make|create|generate|build|a|an|\d+|pages?|slides?|ppt|presentation|with|images?|pictures?|photos?|sources?|in\s+between|about|on|for)\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim() || query;
+  const cleanQuery = extractCoreTopic(query);
+  const queryWords = cleanQuery.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
 
   const facts: WebResearchResult['facts'] = [];
   const imageUrls: WebResearchResult['imageUrls'] = [];
@@ -99,83 +107,77 @@ async function fetchRealWebResearch(query: string, signal?: AbortSignal): Promis
   try {
     const wikiEndpoint =
       `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(cleanQuery)}` +
-      `&gsrlimit=8&prop=pageimages|extracts|info&inprop=url&pithumbsize=1200&exintro=1&explaintext=1&exsentences=4&format=json&origin=*`;
+      `&gsrlimit=6&prop=pageimages|extracts|info&inprop=url&pithumbsize=1200&exintro=1&explaintext=1&exsentences=4&format=json&origin=*`;
     const res = await fetch(wikiEndpoint, { signal: signal ?? AbortSignal.timeout(4500) });
     if (res.ok) {
       const json = (await res.json()) as any;
       const pages = Object.values(json?.query?.pages || {}) as any[];
       pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
       for (const page of pages) {
-        if (page.extract && page.title && page.fullurl) {
+        const title = String(page.title || '');
+        const extract = String(page.extract || '');
+        const haystack = `${title} ${extract}`.toLowerCase();
+        const isRelevant = queryWords.length === 0 || queryWords.some((w) => haystack.includes(w));
+        if (!isRelevant) continue;
+
+        if (extract && title && page.fullurl) {
           facts.push({
-            title: String(page.title),
-            extract: String(page.extract).slice(0, 450),
+            title,
+            extract: extract.slice(0, 450),
             url: String(page.fullurl),
           });
         }
         const thumb = page?.thumbnail?.source;
-        if (typeof thumb === 'string' && /\.(jpe?g|png|webp)(\?|$)/i.test(thumb) && !seenUrls.has(thumb)) {
+        const width = Number(page?.thumbnail?.width || 0);
+        if (
+          typeof thumb === 'string' &&
+          /\.(jpe?g|png|webp)(\?|$)/i.test(thumb) &&
+          !/logo|icon|flag|map|diagram|chart|graph|coat_of_arms|signature|symbol/i.test(thumb) &&
+          (width === 0 || width >= 400) &&
+          !seenUrls.has(thumb)
+        ) {
           seenUrls.add(thumb);
           imageUrls.push({
             url: thumb,
-            source: `Wikipedia: ${page.title}`,
-            title: String(page.title),
+            source: `Wikipedia: ${title}`,
+            title,
           });
         }
       }
     }
   } catch {
-    // Continue to Wikimedia Commons search
-  }
-
-  if (imageUrls.length < 6) {
-    try {
-      const commonsEndpoint =
-        `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(cleanQuery)}` +
-        `&gsrlimit=10&prop=imageinfo&iiprop=url|mime&iiurlwidth=1200&format=json&origin=*`;
-      const res = await fetch(commonsEndpoint, { signal: signal ?? AbortSignal.timeout(4500) });
-      if (res.ok) {
-        const json = (await res.json()) as any;
-        const pages = Object.values(json?.query?.pages || {}) as any[];
-        for (const page of pages) {
-          const info = page?.imageinfo?.[0];
-          const mime = String(info?.mime || '');
-          const imgUrl = info?.thumburl || info?.url;
-          if (typeof imgUrl === 'string' && /^image\/(jpeg|png|webp)$/i.test(mime) && !seenUrls.has(imgUrl)) {
-            seenUrls.add(imgUrl);
-            const cleanTitle = String(page.title || '').replace(/^File:/i, '').replace(/\.[^.]+$/, '');
-            imageUrls.push({
-              url: imgUrl,
-              source: `Wikimedia Commons: ${cleanTitle}`,
-              title: cleanTitle,
-            });
-          }
-        }
-      }
-    } catch {
-      // Best-effort Commons fetch
-    }
+    // Best-effort Wikipedia search
   }
 
   return { facts, imageUrls };
 }
 
-async function fetchSlideSpecificImage(query: string, signal?: AbortSignal): Promise<{ url: string; source: string } | null> {
+async function fetchSlideSpecificImage(
+  slideQuery: string,
+  coreTopic: string,
+  signal?: AbortSignal
+): Promise<{ url: string; source: string } | null> {
+  const combinedQuery = `${slideQuery} ${coreTopic}`.trim();
   try {
-    const commonsEndpoint =
-      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}` +
-      `&gsrlimit=5&prop=imageinfo&iiprop=url|mime&iiurlwidth=1200&format=json&origin=*`;
-    const res = await fetch(commonsEndpoint, { signal: signal ?? AbortSignal.timeout(3500) });
-    if (!res.ok) return null;
-    const json = (await res.json()) as any;
-    const pages = Object.values(json?.query?.pages || {}) as any[];
-    for (const page of pages) {
-      const info = page?.imageinfo?.[0];
-      const mime = String(info?.mime || '');
-      const imgUrl = info?.thumburl || info?.url;
-      if (typeof imgUrl === 'string' && /^image\/(jpeg|png|webp)$/i.test(mime)) {
-        const cleanTitle = String(page.title || '').replace(/^File:/i, '').replace(/\.[^.]+$/, '');
-        return { url: imgUrl, source: `Wikimedia Commons: ${cleanTitle}` };
+    const wikiEndpoint =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(combinedQuery)}` +
+      `&gsrlimit=4&prop=pageimages&pithumbsize=1200&format=json&origin=*`;
+    const res = await fetch(wikiEndpoint, { signal: signal ?? AbortSignal.timeout(3500) });
+    if (res.ok) {
+      const json = (await res.json()) as any;
+      const pages = Object.values(json?.query?.pages || {}) as any[];
+      pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+      for (const page of pages) {
+        const thumb = page?.thumbnail?.source;
+        const width = Number(page?.thumbnail?.width || 0);
+        if (
+          typeof thumb === 'string' &&
+          /\.(jpe?g|png|webp)(\?|$)/i.test(thumb) &&
+          !/logo|icon|flag|map|diagram|chart|graph|coat_of_arms|signature|symbol/i.test(thumb) &&
+          (width === 0 || width >= 400)
+        ) {
+          return { url: thumb, source: `Wikipedia: ${String(page.title || coreTopic)}` };
+        }
       }
     }
   } catch {
@@ -238,8 +240,10 @@ export async function generatePresentationFromPrompt(
     signal,
   } = options;
 
+  const coreTopic = extractCoreTopic(prompt);
   const effectiveSlideCount = extractRequestedSlideCount(prompt, targetSlideCount ?? 6);
   const preferAiImages = /\b(generate\s+images?|ai\s+images?|create\s+images?|draw)\b/i.test(prompt);
+  const wantsDetailedText = /\b(more\s+texts?|detailed|in-?depth|explain|explanations?|comprehensive|long|elaborate)\b/i.test(prompt);
   const wantsSources = /\b(source|sources|citation|citations|reference|references)\b/i.test(prompt) || true;
   const defaultTemplateId = selectTemplateForPrompt(prompt);
 
@@ -247,33 +251,40 @@ export async function generatePresentationFromPrompt(
     step: 'planning',
     totalSlides: effectiveSlideCount,
     completedSlides: 0,
-    currentSlideTitle: 'Researching real web facts & visuals…',
+    currentSlideTitle: `Researching real facts & visuals for "${coreTopic}"…`,
   });
 
-  const webResearch = await fetchRealWebResearch(prompt, signal);
+  const webResearch = await fetchRealWebResearch(coreTopic, signal);
   const researchContext =
     webResearch.facts.length > 0
-      ? `\n\nVERIFIED WEB RESEARCH CONTEXT (use these real facts and cite their exact URLs/titles in "source"):\n${webResearch.facts
+      ? `\n\nVERIFIED WEB RESEARCH CONTEXT ON "${coreTopic}" (use these real facts and cite their exact URLs/titles in "source"):\n${webResearch.facts
           .slice(0, 6)
           .map((f, i) => `[${i + 1}] ${f.title} (${f.url}): ${f.extract}`)
           .join('\n')}`
       : '';
 
-  const planPrompt = `You are the Ayatrisya Presentation Architect. Create a deeply informative, real, executive presentation for:
+  const depthInstruction = wantsDetailedText
+    ? 'The user explicitly asked for DETAILED EXPLANATIONS and MORE TEXT. Write rich, informative, multi-sentence explanations (2-3 detailed sentences per point/column) packed with real facts, numbers, and examples.'
+    : 'Write clear, high-signal, factual points tailored specifically to the topic.';
+
+  const planPrompt = `You are the Ayatrisya Presentation Architect.
+PRIMARY USER INSTRUCTION (follow every requirement strictly):
 "${prompt}"
 
+Core Topic: "${coreTopic}"
 EXACT Target slide count: ${effectiveSlideCount} slides (return EXACTLY ${effectiveSlideCount} slides in the "slides" array).
 ${researchContext}
 
 Design & Content Rules:
-1. NEVER use generic filler or placeholder numbers. Every headline, bullet, metric, timeline, comparison, and table MUST contain real, topic-accurate, specific facts about "${prompt}".
-2. Use diverse modern slide layouts from: "title", "image-focus", "metrics", "comparison", "two-column", "timeline", "process", "table", "card-grid", "conclusion".
+1. Stay 100% focused on "${coreTopic}" and the user's exact request. NEVER invent unrelated topics or generic placeholder filler.
+2. ${depthInstruction}
+3. Use diverse modern slide layouts from: "title", "image-focus", "metrics", "comparison", "two-column", "timeline", "process", "table", "card-grid", "conclusion".
    - For "metrics": provide 3 real quantitative facts in "metrics": [{"value":"...","label":"...","trend":"..."}].
    - For "comparison" or "two-column": provide "columns": {"leftTitle":"...","leftBody":"...","rightTitle":"...","rightBody":"..."}.
    - For "timeline" or "process": provide 3 stages in "timeline": [{"step":"01","title":"...","description":"..."}].
    - For "table": provide "table": {"headers":[...],"rows":[[...]]}.
-   - For "card-grid" or "image-focus": provide 3 concise, high-signal newline-separated bullet points in "body".
-3. Include a concrete "imagePrompt" (2-5 search keywords describing a real photograph for that slide, e.g. "solar panels green forest") on EVERY slide.${wantsSources ? '\n4. Include a concise real "source" citation on EVERY slide (e.g. "Source: Wikipedia — Renewable Energy" or an authoritative report/URL).' : ''}
+   - For "card-grid" or "image-focus": provide 3 newline-separated points in "body".
+4. Include a specific "imagePrompt" (2-4 Wikipedia/photo search words strictly about that slide AND "${coreTopic}", e.g. "${coreTopic} engine", "${coreTopic} electric") on EVERY slide.${wantsSources ? '\n5. Include a concise real "source" citation on EVERY slide.' : ''}
 
 Return ONLY valid JSON:
 {
@@ -367,9 +378,9 @@ Return ONLY valid JSON:
         }
       }
 
-      // 2. Use pre-fetched web images or search Wikimedia Commons for this specific slide
-      const webCandidate =
-        webResearch.imageUrls[index] || (await fetchSlideSpecificImage(imgQuery, signal));
+      // 2. Search Wikipedia for this specific slide + core topic, or use topic-verified research image
+      const slideSpecific = await fetchSlideSpecificImage(imgQuery, coreTopic, signal);
+      const webCandidate = slideSpecific || webResearch.imageUrls[index];
       if (webCandidate) {
         slide.imageUrl = webCandidate.url;
         slide.imageCaption = slide.title;
