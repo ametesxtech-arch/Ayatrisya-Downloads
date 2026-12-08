@@ -25,6 +25,8 @@ import { downloadText, errMsg, safeName } from '@/lib/format';
 import { downloadPdf } from '@/lib/pdf-export';
 import { downloadDocx } from '@/lib/docx-export';
 import { downloadPptx, type Slide, type SlideLayout } from '@/lib/pptx-export';
+import { PRESENTATION_TEMPLATES, getPresentationTemplateById } from '@/lib/presentation-templates';
+import { modelClient } from '@/ai/client';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { parseMarkdownToAst } from '@/lib/document-engine/parser';
 import { DocumentViewer } from '@/lib/document-engine/DocumentViewer';
@@ -449,6 +451,11 @@ export function parseSlides(raw: string): Slide[] {
           columns: x.columns,
           table: x.table,
           notes: x.notes,
+          imageUrl: x.imageUrl,
+          imageDataBase64: x.imageDataBase64,
+          imageCaption: x.imageCaption,
+          source: x.source,
+          templateId: x.templateId,
         };
       });
     }
@@ -473,10 +480,24 @@ export function SlideEditor({
   const [projectId, setProjectId] = useState(item.projectId);
   const [slides, setSlides] = useState<Slide[]>(() => parseSlides(item.content));
   const [sel, setSel] = useState(0);
-  const [theme, setTheme] = useState<'dark-cinematic' | 'clean-light' | 'emerald-minimal' | 'cyber-neon'>('dark-cinematic');
+  const [templateId, setTemplateId] = useState<string>(() => slides[0]?.templateId || 'tpl-001');
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateCategory, setTemplateCategory] = useState<string>('All');
+  const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [regenPrompt, setRegenPrompt] = useState('');
   const [showRegenBox, setShowRegenBox] = useState(false);
+
+  const activeTemplate = useMemo(() => getPresentationTemplateById(templateId), [templateId]);
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return PRESENTATION_TEMPLATES.filter((t) => {
+      if (templateCategory !== 'All' && t.category !== templateCategory) return false;
+      if (q && !t.name.toLowerCase().includes(q) && !t.category.toLowerCase().includes(q) && !t.id.includes(q)) return false;
+      return true;
+    });
+  }, [templateSearch, templateCategory]);
 
   const content = useMemo(() => slidesToJson(slides), [slides]);
   const s = useSaver(item, () => ({ title, content, tags, projectId }));
@@ -534,7 +555,7 @@ export function SlideEditor({
       exports={[
         {
           label: 'PowerPoint (.pptx)',
-          run: () => downloadPptx(title, slides, `${base}.pptx`, { theme }),
+          run: () => downloadPptx(title, slides, `${base}.pptx`, { template: activeTemplate }),
         },
         {
           label: 'JSON',
@@ -629,20 +650,72 @@ export function SlideEditor({
               AI Polish Slide
             </Button>
 
-            <div className="ml-auto flex items-center gap-1.5">
-              <span className="text-xs text-slate-400">Palette:</span>
-              <select
-                value={theme}
-                onChange={(e) => setTheme(e.target.value as any)}
-                className="rounded-md border border-white/10 bg-[#161820] px-2 py-1 text-xs text-slate-200"
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setShowTemplatePicker(!showTemplatePicker)}
+                className="text-xs border-violet-500/30"
+                data-testid="button-template-picker"
               >
-                <option value="dark-cinematic">Dark Cinematic</option>
-                <option value="clean-light">Clean Light</option>
-                <option value="emerald-minimal">Emerald Minimal</option>
-                <option value="cyber-neon">Cyber Neon</option>
-              </select>
+                <Layers size={13} />
+                <span>Templates ({PRESENTATION_TEMPLATES.length}): {activeTemplate.name}</span>
+              </Button>
             </div>
           </div>
+
+          {/* 300-Template Picker Drawer */}
+          {showTemplatePicker && (
+            <div className="mt-3 rounded-xl border border-white/10 bg-[#0c0d14]/95 p-3 space-y-3" data-testid="template-picker-panel">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Search 300 templates (e.g. Motorsport, Aurora, Grid, Emerald, Ivory)..."
+                  className="flex-1 min-w-[200px] rounded-md border border-white/10 bg-black/50 px-3 py-1.5 text-xs text-white placeholder-slate-500"
+                />
+                <select
+                  value={templateCategory}
+                  onChange={(e) => setTemplateCategory(e.target.value)}
+                  className="rounded-md border border-white/10 bg-[#161820] px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="All">All Categories (300)</option>
+                  <option value="Executive">Executive</option>
+                  <option value="Tech & AI">Tech & AI</option>
+                  <option value="Luxury & Automotive">Luxury & Automotive</option>
+                  <option value="Creative & Media">Creative & Media</option>
+                  <option value="Academic & Science">Academic & Science</option>
+                  <option value="Finance & SaaS">Finance & SaaS</option>
+                  <option value="Nature & Clean">Nature & Clean</option>
+                  <option value="Neon & Gaming">Neon & Gaming</option>
+                </select>
+                <span className="text-[11px] text-slate-400">{filteredTemplates.length} shown</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2 max-h-56 overflow-y-auto pr-1">
+                {filteredTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setTemplateId(tpl.id);
+                      setSlides((all) => all.map((sl) => ({ ...sl, templateId: tpl.id })));
+                      setShowTemplatePicker(false);
+                    }}
+                    className={`rounded-lg border p-2 text-left transition cursor-pointer ${
+                      templateId === tpl.id ? 'border-violet-400 ring-1 ring-violet-400' : 'border-white/10 hover:border-white/30'
+                    }`}
+                    style={{ background: tpl.bgGradient, color: `#${tpl.titleHex}` }}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <span className="inline-block size-2.5 rounded-full" style={{ background: `#${tpl.accentHex}` }} />
+                      <span className="text-[9px] opacity-70">{tpl.id}</span>
+                    </div>
+                    <div className="text-[11px] font-semibold truncate">{tpl.name}</div>
+                    <div className="text-[9px] opacity-70 truncate">{tpl.category}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* AI Single Slide Regeneration Box */}
           {showRegenBox && (
@@ -703,41 +776,95 @@ export function SlideEditor({
             />
           </label>
 
+          <div className="grid gap-3 sm:grid-cols-2 mt-3">
+            <label className="block text-xs font-medium text-slate-400">
+              Slide image URL / AI visual
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  value={cur.imageUrl || ''}
+                  onChange={(e) => patch({ imageUrl: e.target.value, imageDataBase64: undefined })}
+                  className={`${inputCls} flex-1`}
+                  placeholder="Paste image URL or generate with AI..."
+                />
+                <Button
+                  variant="outline"
+                  disabled={isGeneratingImage}
+                  onClick={async () => {
+                    setIsGeneratingImage(true);
+                    try {
+                      const img = await modelClient.generateImage(
+                        `${cur.title}. ${cur.body.slice(0, 120)}`,
+                        { format: 'PNG', aspectRatio: '16:9' }
+                      );
+                      const reader = new FileReader();
+                      reader.onloadend = () => {
+                        const dataUrl = String(reader.result || '');
+                        const base64 = dataUrl.includes('base64,') ? dataUrl.split('base64,')[1] : undefined;
+                        patch({ imageUrl: dataUrl, imageDataBase64: base64, imageCaption: cur.title });
+                      };
+                      reader.readAsDataURL(img.blob);
+                    } catch (e) {
+                      pushNotice(errMsg(e, 'Could not generate image.'));
+                    } finally {
+                      setIsGeneratingImage(false);
+                    }
+                  }}
+                >
+                  <Sparkles size={12} />
+                  {isGeneratingImage ? 'Generating…' : 'AI Image'}
+                </Button>
+              </div>
+            </label>
+            <label className="block text-xs font-medium text-slate-400">
+              Inline Source / Citation
+              <input
+                value={cur.source || ''}
+                onChange={(e) => patch({ source: e.target.value })}
+                className={`${inputCls} mt-1.5`}
+                placeholder="e.g. Source: IEA Global EV Outlook 2025"
+              />
+            </label>
+          </div>
+
           {/* Visual Presentation Live Preview */}
           <div
             aria-label="Slide preview"
             data-testid="presentation-slide-preview"
-            className={`mt-4 aspect-video rounded-xl border p-6 sm:p-10 transition-colors flex flex-col justify-between ${
-              theme === 'clean-light'
-                ? 'bg-slate-50 border-slate-200 text-slate-900'
-                : theme === 'emerald-minimal'
-                ? 'bg-[#061A14] border-emerald-900/40 text-emerald-100'
-                : theme === 'cyber-neon'
-                ? 'bg-[#0F051D] border-fuchsia-900/40 text-fuchsia-100'
-                : 'bg-[#0B0F19] border-white/10 text-slate-100'
-            }`}
+            className="mt-4 aspect-video rounded-xl border p-6 sm:p-10 transition-colors flex flex-col justify-between overflow-hidden"
+            style={{
+              background: activeTemplate.bgGradient,
+              backgroundSize: activeTemplate.pattern === 'grid' ? '32px 32px, 32px 32px, cover' : activeTemplate.pattern === 'dots' ? '20px 20px, cover' : 'cover',
+              borderColor: `#${activeTemplate.cardBorderHex}`,
+              color: `#${activeTemplate.titleHex}`,
+              fontFamily: activeTemplate.fontFamily,
+            }}
           >
             {cur.layout === 'title' ? (
-              <div className="flex h-full flex-col justify-center">
-                <span
-                  className={`inline-block w-fit rounded-full px-3 py-1 text-[11px] font-bold tracking-wider uppercase mb-3 ${
-                    theme === 'clean-light'
-                      ? 'bg-blue-100 text-blue-700'
-                      : theme === 'emerald-minimal'
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : theme === 'cyber-neon'
-                      ? 'bg-fuchsia-500/20 text-fuchsia-300'
-                      : 'bg-violet-500/20 text-violet-300'
-                  }`}
-                >
-                  {cur.category || 'AYATRISYA DECK'}
-                </span>
-                <h3 className="display font-extrabold text-2xl sm:text-4xl md:text-5xl tracking-tight">
-                  {cur.title}
-                </h3>
-                <p className="mt-4 text-sm sm:text-base opacity-80 max-w-xl">
-                  {cur.body || cur.subtitle}
-                </p>
+              <div className="flex h-full items-center gap-6">
+                <div className="flex flex-1 flex-col justify-center">
+                  <span
+                    className="inline-block w-fit rounded-full px-3 py-1 text-[11px] font-bold tracking-wider uppercase mb-3"
+                    style={{ background: `#${activeTemplate.badgeBgHex}`, color: `#${activeTemplate.badgeTextHex}` }}
+                  >
+                    {cur.category || 'AYATRISYA DECK'}
+                  </span>
+                  <h3 className="display font-extrabold text-2xl sm:text-4xl md:text-5xl tracking-tight">
+                    {cur.title}
+                  </h3>
+                  <p className="mt-4 text-sm sm:text-base opacity-85 max-w-xl" style={{ color: `#${activeTemplate.bodyHex}` }}>
+                    {cur.body || cur.subtitle}
+                  </p>
+                </div>
+                {cur.imageUrl && (
+                  <div className="hidden sm:block w-2/5 shrink-0">
+                    <img
+                      src={cur.imageUrl}
+                      alt={cur.imageCaption || cur.title}
+                      className="w-full h-48 md:h-56 object-cover rounded-xl border shadow-lg"
+                      style={{ borderColor: `#${activeTemplate.cardBorderHex}` }}
+                    />
+                  </div>
+                )}
               </div>
             ) : cur.layout === 'section-header' ? (
               <div className="flex h-full flex-col justify-center items-center text-center">
@@ -832,7 +959,7 @@ export function SlideEditor({
                   <span className="size-2 rounded-full bg-violet-400" />
                   <h3 className="text-xl sm:text-2xl font-bold tracking-tight">{cur.title}</h3>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className={`grid gap-3 ${cur.imageUrl ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
                   {cur.body
                     .split('\n')
                     .filter(Boolean)
@@ -840,17 +967,14 @@ export function SlideEditor({
                     .map((l, i) => (
                       <div
                         key={i}
-                        className={`rounded-lg border p-4 text-xs ${
-                          theme === 'clean-light'
-                            ? 'bg-white border-slate-200 text-slate-700 shadow-sm'
-                            : theme === 'emerald-minimal'
-                            ? 'bg-[#0D281E] border-emerald-800/40 text-emerald-200'
-                            : theme === 'cyber-neon'
-                            ? 'bg-[#1B0B33] border-fuchsia-800/40 text-fuchsia-200'
-                            : 'bg-[#161F30] border-slate-700/50 text-slate-300'
-                        }`}
+                        className="rounded-lg border p-4 text-xs shadow-sm"
+                        style={{
+                          background: `#${activeTemplate.cardBgHex}`,
+                          borderColor: `#${activeTemplate.cardBorderHex}`,
+                          color: `#${activeTemplate.bodyHex}`,
+                        }}
                       >
-                        <span className="block font-mono text-[10px] font-bold mb-1.5 opacity-60 uppercase">
+                        <span className="block font-mono text-[10px] font-bold mb-1.5 uppercase" style={{ color: `#${activeTemplate.accentHex}` }}>
                           Point 0{i + 1}
                         </span>
                         <p className="leading-relaxed font-medium">
@@ -858,13 +982,22 @@ export function SlideEditor({
                         </p>
                       </div>
                     ))}
+                  {cur.imageUrl && (
+                    <div className="rounded-lg overflow-hidden border" style={{ borderColor: `#${activeTemplate.cardBorderHex}` }}>
+                      <img
+                        src={cur.imageUrl}
+                        alt={cur.imageCaption || cur.title}
+                        className="w-full h-full min-h-32 max-h-48 object-cover"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
 
             {/* Slide Footer Info */}
-            <div className="mt-4 pt-3 border-t border-white/[.08] flex items-center justify-between text-[11px] opacity-60">
-              <span>Ayatrisya Presentation Suite</span>
+            <div className="mt-4 pt-3 border-t border-white/[.08] flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-75">
+              <span>{cur.source ? cur.source : 'Ayatrisya Presentation Suite'}</span>
               <span>
                 Slide {idx + 1} of {slides.length}
               </span>

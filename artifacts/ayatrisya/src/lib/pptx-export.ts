@@ -1,6 +1,7 @@
 import { downloadBlob } from '@/storage/backup';
 import { buildZipArchive } from './zip-export';
 import { validateExportArtifact } from './export/validator';
+import type { PresentationTemplate } from './presentation-templates';
 
 export type SlideLayout =
   | 'title'
@@ -52,6 +53,11 @@ export interface Slide {
   };
   table?: SlideTable;
   notes?: string;
+  imageUrl?: string;
+  imageDataBase64?: string;
+  imageCaption?: string;
+  source?: string;
+  templateId?: string;
 }
 
 interface ZipEntry {
@@ -138,14 +144,53 @@ const THEMES: Record<PresentationTheme, ThemeDef> = {
  * Implements 12 distinct professional slide layouts:
  * Title, Section Divider, Two-Column, Metrics/KPI, Timeline, Process, Comparison, Table, Image-Focus, Card Grid, Conclusion, References.
  */
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function extractSlideImage(slide: Slide): { base64: string; ext: 'png' | 'jpg' } | null {
+  if (slide.imageDataBase64) {
+    return { base64: slide.imageDataBase64.replace(/^data:image\/[^;]+;base64,/, ''), ext: 'png' };
+  }
+  if (slide.imageUrl && slide.imageUrl.startsWith('data:image/')) {
+    const match = slide.imageUrl.match(/^data:image\/(png|jpe?g|webp);base64,(.+)$/i);
+    if (match) {
+      const rawExt = match[1].toLowerCase();
+      return { base64: match[2], ext: rawExt === 'png' ? 'png' : 'jpg' };
+    }
+  }
+  return null;
+}
+
 export function generatePptx(
   title: string,
   slides: Slide[],
-  options: { theme?: PresentationTheme } = {}
+  options: { theme?: PresentationTheme; template?: PresentationTemplate } = {}
 ): Uint8Array {
   const encoder = new TextEncoder();
   const entries: ZipEntry[] = [];
-  const theme = THEMES[options.theme || 'dark-cinematic'];
+  const tpl = options.template;
+  const theme: ThemeDef = tpl
+    ? {
+        bg: tpl.bgHex,
+        cardBg: tpl.cardBgHex,
+        cardBorder: tpl.cardBorderHex,
+        titleColor: tpl.titleHex,
+        bodyColor: tpl.bodyHex,
+        accent: tpl.accentHex,
+        badgeBg: tpl.badgeBgHex,
+        badgeColor: tpl.badgeTextHex,
+        font: tpl.fontFamily,
+      }
+    : THEMES[options.theme || 'dark-cinematic'];
+  const slideImages = slides.map((s) => extractSlideImage(s));
+  const hasPng = slideImages.some((img) => img?.ext === 'png');
+  const hasJpg = slideImages.some((img) => img?.ext === 'jpg');
 
   const addXml = (path: string, content: string) => {
     entries.push({ path, data: encoder.encode(content.trim()) });
@@ -155,7 +200,7 @@ export function generatePptx(
   let contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>${hasPng ? '\n  <Default Extension="png" ContentType="image/png"/>' : ''}${hasJpg ? '\n  <Default Extension="jpg" ContentType="image/jpeg"/>' : ''}
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>
   <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
@@ -941,6 +986,30 @@ export function generatePptx(
       }
     }
 
+    let picXml = '';
+    const embeddedImg = slideImages[slideNum - 1];
+    if (embeddedImg) {
+      const mediaFileName = `image${slideNum}.${embeddedImg.ext}`;
+      entries.push({ path: `ppt/media/${mediaFileName}`, data: decodeBase64Bytes(embeddedImg.base64) });
+      addXml(
+        `ppt/slides/_rels/slide${slideNum}.xml.rels`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaFileName}"/>
+</Relationships>`
+      );
+      picXml = `
+      <p:pic>
+        <p:nvPicPr><p:cNvPr id="88" name="SlideImage_${slideNum}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+        <p:blipFill><a:blip r:embed="rIdImg1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="7400000" y="1900000"/><a:ext cx="3800000" cy="2700000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 8000"/></a:avLst></a:prstGeom></p:spPr>
+      </p:pic>`;
+    }
+
+    const footerLabel = slide.source
+      ? `${slide.source}  •  Ayatrisya Presentation Engine • Slide ${slideNum} of ${slides.length}`
+      : `Ayatrisya Presentation Engine • Slide ${slideNum} of ${slides.length}`;
+
     const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
@@ -954,6 +1023,7 @@ export function generatePptx(
       <p:grpSpPr/>
 
       ${shapesXml}
+      ${picXml}
 
       <!-- Ayatrisya Professional Deck Running Footer -->
       <p:sp>
@@ -967,7 +1037,7 @@ export function generatePptx(
           <a:p>
             <a:r>
               <a:rPr lang="en-US" sz="1000"><a:solidFill><a:srgbClr val="64748B"/></a:solidFill></a:rPr>
-              <a:t>Ayatrisya Presentation Engine • Slide ${slideNum} of ${slides.length}</a:t>
+              <a:t>${escapeXml(footerLabel)}</a:t>
             </a:r>
           </a:p>
         </p:txBody>
@@ -990,7 +1060,7 @@ export function downloadPptx(
   title: string,
   slides: Slide[],
   filename?: string,
-  options: { theme?: PresentationTheme } = {}
+  options: { theme?: PresentationTheme; template?: PresentationTemplate } = {}
 ) {
   const bytes = generatePptx(title, slides, options);
   const check = validateExportArtifact('pptx', bytes);

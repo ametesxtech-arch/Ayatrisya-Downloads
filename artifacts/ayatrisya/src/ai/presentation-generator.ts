@@ -2,6 +2,7 @@ import { modelClient } from '@/ai/client';
 import { repository } from '@/storage/repository';
 import type { Slide, SlideLayout, SlideMetric, SlideTimelineStep, SlideTable } from '@/lib/pptx-export';
 import { slidesToJson } from '@/components/ItemEditors';
+import { PRESENTATION_TEMPLATES } from '@/lib/presentation-templates';
 import type { ProjectItem } from '@/storage/types';
 
 export interface GeneratedPresentationResult {
@@ -41,6 +42,45 @@ const VALID_LAYOUTS: SlideLayout[] = [
  * Plans and writes structured multi-slide presentations using V1/V2 model routing.
  * Ensures balanced narrative progression: opening, explanatory, comparisons, metrics, and conclusion.
  */
+function extractRequestedSlideCount(prompt: string, fallback: number): number {
+  const m = prompt.match(/\b(\d{1,2})\s*(?:-\s*)?(?:page|pages|slide|slides)\b/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 2 && n <= 20) return n;
+  }
+  return fallback;
+}
+
+function selectTemplateForPrompt(prompt: string): string {
+  const p = prompt.toLowerCase();
+  if (/\b(car|cars|automotive|supercar|racing|motorsport|ev|vehicle)\b/.test(p)) {
+    return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Crimson Motorsport'))?.id || 'tpl-041';
+  }
+  if (/\b(ai|tech|software|code|robot|neural|cyber|quantum)\b/.test(p)) {
+    return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Midnight Violet'))?.id || 'tpl-001';
+  }
+  if (/\b(nature|climate|green|eco|forest|health|bio)\b/.test(p)) {
+    return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Emerald Obsidian'))?.id || 'tpl-021';
+  }
+  if (/\b(finance|market|bank|business|startup|revenue)\b/.test(p)) {
+    return PRESENTATION_TEMPLATES.find((t) => t.name.includes('Cobalt Indigo'))?.id || 'tpl-111';
+  }
+  return PRESENTATION_TEMPLATES[0].id;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf('base64,');
+      resolve(idx >= 0 ? result.slice(idx + 7) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function generatePresentationFromPrompt(
   prompt: string,
   options: {
@@ -55,7 +95,7 @@ export async function generatePresentationFromPrompt(
   } = {}
 ): Promise<GeneratedPresentationResult> {
   const {
-    targetSlideCount = 8,
+    targetSlideCount,
     model = 'v1-fast',
     mode = 'Normal',
     projectId = null,
@@ -65,16 +105,21 @@ export async function generatePresentationFromPrompt(
     signal,
   } = options;
 
+  const effectiveSlideCount = extractRequestedSlideCount(prompt, targetSlideCount ?? 6);
+  const wantsImages = /\b(image|images|photo|photos|picture|pictures|visual|visuals|illustrated)\b/i.test(prompt) || true;
+  const wantsSources = /\b(source|sources|citation|citations|reference|references)\b/i.test(prompt);
+  const defaultTemplateId = selectTemplateForPrompt(prompt);
+
   onProgress?.({
     step: 'planning',
-    totalSlides: targetSlideCount,
+    totalSlides: effectiveSlideCount,
     completedSlides: 0,
   });
 
   const planPrompt = `You are the Ayatrisya Presentation Engine. A user wants to create an executive, modern presentation deck for:
 "${prompt}"
 
-Target slide count: ~${Math.max(4, Math.min(targetSlideCount, 15))} slides.
+EXACT Target slide count: ${effectiveSlideCount} slides (return EXACTLY ${effectiveSlideCount} slides in the "slides" array).
 
 Design & Structure Requirements:
 1. Diverse slide types from our 12 layout system:
@@ -86,12 +131,13 @@ Design & Structure Requirements:
    - "process": Step-by-step workflow stages (01, 02, 03).
    - "comparison": Side-by-side comparison of conventional vs optimized approach.
    - "table": Structured table matrix.
-   - "image-focus": Visual artifact layout.
+   - "image-focus": Visual hero layout with image + narrative.
    - "card-grid": SmartArt cards (3 distinct bullet points).
    - "conclusion": Executive summary and next steps.
    - "references": Citations, source data, or appendix notes.
 
-2. Narrative Progression: Title -> Context/Problem -> Pillars -> Metrics -> Process -> Comparison -> Conclusion -> References.
+2. Visuals & Sources:
+   - Include a vivid, concrete "imagePrompt" on EVERY slide describing a photorealistic or editorial illustration matching that slide's topic.${wantsSources ? '\n   - IMPORTANT: Include a real, concise "source" citation string on EVERY content slide (e.g., "Source: IEA Global EV Outlook 2024", "Source: SAE International") so sources appear inline in between slides.' : ''}
 3. Engaging, professional writing with zero fluff.
 
 Return a clean, valid JSON object with this exact structure:
@@ -152,6 +198,8 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
       layout?: SlideLayout;
       subtitle?: string;
       category?: string;
+      imagePrompt?: string;
+      source?: string;
       metrics?: SlideMetric[];
       timeline?: SlideTimelineStep[];
       table?: SlideTable;
@@ -193,17 +241,54 @@ Output ONLY raw valid JSON. Do not wrap in markdown or add conversational filler
     };
   }
 
-  const slides: Slide[] = parsedData.slides.map((s) => ({
+  const rawSlides = parsedData.slides.slice(0, effectiveSlideCount);
+  const slides: Slide[] = rawSlides.map((s) => ({
     id: crypto.randomUUID(),
     title: String(s.title || 'Untitled Slide'),
     subtitle: s.subtitle ? String(s.subtitle) : undefined,
     body: String(s.body || ''),
     layout: s.layout && VALID_LAYOUTS.includes(s.layout) ? s.layout : 'card-grid',
     category: s.category,
+    source: s.source ? String(s.source) : undefined,
+    templateId: defaultTemplateId,
     metrics: s.metrics,
     timeline: s.timeline,
     table: s.table,
   }));
+
+  if (wantsImages) {
+    await Promise.all(
+      rawSlides.slice(0, 6).map(async (raw, index) => {
+        if (signal?.aborted) return;
+        const slide = slides[index];
+        if (!slide) return;
+        const imgPrompt = raw.imagePrompt || `${slide.title}, ${prompt}, clean editorial photography, high resolution`;
+        onProgress?.({
+          step: 'generating_slides',
+          totalSlides: slides.length,
+          completedSlides: index,
+          currentSlideTitle: `Generating visual for ${slide.title}`,
+        });
+        try {
+          const generated = await modelClient.generateImage(imgPrompt, {
+            model,
+            format: 'PNG',
+            aspectRatio: '16:9',
+            signal,
+          });
+          const base64 = await blobToBase64(generated.blob);
+          slide.imageDataBase64 = base64;
+          slide.imageUrl = `data:${generated.blob.type || 'image/png'};base64,${base64}`;
+          slide.imageCaption = slide.title;
+        } catch {
+          // Graceful visual fallback SVG banner if cloud image endpoint is offline
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1e1b4b"/><stop offset="100%" stop-color="#7c3aed"/></linearGradient></defs><rect width="800" height="450" fill="url(#g)"/><circle cx="650" cy="120" r="140" fill="#ffffff14"/><text x="48" y="230" fill="#f8fafc" font-family="Segoe UI,sans-serif" font-size="30" font-weight="700">${slide.title.replace(/[<>&"]/g, '').slice(0, 40)}</text></svg>`;
+          slide.imageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+          slide.imageCaption = slide.title;
+        }
+      })
+    );
+  }
 
   const jsonContent = slidesToJson(slides);
 
