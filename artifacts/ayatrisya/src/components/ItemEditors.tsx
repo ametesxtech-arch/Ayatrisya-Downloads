@@ -264,7 +264,9 @@ export function TextEditor({
   const [content, setContent] = useState(item.content);
   const [tags, setTags] = useState(item.tags.join(', '));
   const [projectId, setProjectId] = useState(item.projectId);
-  const [viewMode, setViewMode] = useState<'edit' | 'preview' | 'split' | 'doc-preview'>('edit');
+  const [viewMode, setViewMode] = useState<'edit' | 'preview' | 'split' | 'doc-preview'>(() =>
+    item.kind === 'document' && item.content.trim().length > 0 ? 'doc-preview' : 'edit'
+  );
   const s = useSaver(item, () => ({ title, content, tags, projectId }));
   const del = useDelete(item, onClose, onDeleted);
   const words = content.trim() ? content.trim().split(/\s+/).length : 0;
@@ -354,7 +356,7 @@ export function TextEditor({
           value={content}
           onChange={(e) => setContent(e.target.value)}
           placeholder="Start writing. Full Markdown formatting supported."
-          className={`${areaCls} min-h-[48dvh] resize-y font-mono text-xs`}
+          className={`${areaCls} min-h-[48dvh] resize-y bg-[#0c0d12]/95 font-mono text-xs`}
           data-testid="input-content"
         />
       )}

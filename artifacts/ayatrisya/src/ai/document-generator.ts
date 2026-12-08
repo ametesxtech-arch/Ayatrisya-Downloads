@@ -118,7 +118,7 @@ Previous sections covered: ${generatedSections.map((g) => g.title).join(', ') ||
 Rules:
 - Write substantial, thorough paragraphs with complete depth.
 - Use Markdown formatting: bullet points, bold key terms, tables where comparative data is relevant.
-- Do NOT output document header (# ${planJson.title}), as that is handled by the document wrapper.
+- Do NOT output document header (# ${planJson.title}) or repeat the section heading (## ${s.title}) at the top, as those are handled by the document wrapper.
 - Do NOT truncate. Write the full text.`;
 
     const sectionText = await modelClient.generateResponse(
@@ -126,9 +126,15 @@ Rules:
       { model, mode, signal }
     );
 
+    const escapedTitle = s.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const dedupedSection = sectionText
+      .trim()
+      .replace(new RegExp(`^#{1,6}\\s*${escapedTitle}\\s*(?:\\r?\\n)+`, 'i'), '')
+      .trim();
+
     generatedSections.push({
       title: s.title,
-      content: sectionText.trim(),
+      content: dedupedSection,
       level: s.level || 2,
     });
   }
