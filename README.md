@@ -1,46 +1,46 @@
-# Ayatrisya Desktop Downloads
+# Ayatrisya Desktop — Official Downloads
 
-Official public release distribution for **Ayatrisya Desktop** by Ametesx.
+Official installer distribution for **Ayatrisya Desktop** by Ametesx.
 
-This repository contains release metadata, checksums, release notes, and published installer links only. Application source code, model source, training data, credentials, signing keys, and development configuration belong elsewhere.
+> **Current release status:** The historical `v0.0.0` release is obsolete and must not be used for new installations. Fresh Windows MSI and Linux AppImage packages will be published as new releases after signature, checksum, and installation validation. No current verified replacement release is published yet.
 
-## Download Ayatrisya
+## Supported release targets
 
-Downloads are published through [GitHub Releases](https://github.com/ametesxtech-arch/Ayatrisya-Downloads/releases).
+| Platform | Package | Status |
+|---|---|---|
+| Windows x64 | `Ayatrisya-x64.msi` | Primary installer; fresh release pending |
+| Linux x64 | `Ayatrisya-linux-x64.AppImage` | Fresh release pending validation |
+| Linux ARM64 | `Ayatrisya-linux-arm64.AppImage` | Fresh release pending validation |
+| macOS | — | **Coming Soon** |
 
-- **Windows x64:** MSI installer (primary Windows installer)
-- **Linux ARM64:** AppImage when a verified build is published
-- **macOS:** Coming soon
-
-Only use release assets published by this repository. Verify SHA-256 checksums before installation.
+Only newly built packages from a new versioned release are to be published. Do not reuse the historical `v0.0.0` EXE, DMG, or AppImage assets.
 
 ## Release channels
 
-- **Stable:** production releases only. Stable updates require a publicly trusted Authenticode signature with publisher `CN=Ametesx`.
-- **Beta:** prerelease builds for opted-in testers. Beta updates require a Windows-valid signature matching the explicitly pinned beta certificate.
-- **Development:** internal test builds; never offered by the stable channel.
+- **Stable:** public production releases. Windows MSI must have a publicly trusted Authenticode chain and signer subject `CN=Ametesx`.
+- **Beta:** opt-in prereleases. Windows MSI must be Windows-valid and satisfy the pinned beta certificate policy.
+- **Development:** internal builds only; never offered to stable users.
 
-A channel manifest is published only when its referenced installer exists, its checksum is verified, and the channel's signature policy is satisfied. No placeholder manifest should be treated as a release.
+Stable and beta channels must never select each other's packages. A release is not valid merely because its GitHub release page exists.
 
-## Integrity
+## Integrity and authenticity
 
-Each published release includes:
-- SHA-256 digest for every installer
-- Version, channel, platform, architecture, and release date
-- Release notes and known issues
-- Signature/publisher verification status
+Every release must include:
+- The newly built installer(s) for its declared platforms.
+- `SHA256SUMS.txt` generated from the final uploaded bytes.
+- `release.json` with version, channel, platform/architecture, filenames, SHA-256 digests, and signature policy.
+- Release notes with changes and known issues.
 
-The SHA-256 checksum detects corruption; it does not replace Authenticode publisher verification.
+SHA-256 detects corruption; it does not prove publisher identity. Windows signature verification remains mandatory.
 
-## Security
+## Download location
 
-Never commit:
-- Private signing keys, PFX/P12 files, tokens, API keys, Firebase service-account credentials, or `.env` files
-- Application source code or model/training assets
-- User data, agent memory, logs, or private configuration
+[GitHub Releases](https://github.com/ametesxtech-arch/Ayatrisya-Downloads/releases)
 
-Report security issues privately to `ametesxsupport@gmail.com`.
+Do not install the old `v0.0.0` packages. Wait for a new verified release.
 
-## Repository purpose
+## Repository security
 
-This is a **distribution-only** repository. Source development remains in the private Ayatrisya source repository.
+This repository is distribution-only. It must never contain application source, model source or weights, training data, private signing keys, PFX/P12 files, API keys, personal access tokens, Firebase service-account credentials, `.env` files, agent memory, logs, or user data.
+
+Report security issues to `ametesxsupport@gmail.com`.
