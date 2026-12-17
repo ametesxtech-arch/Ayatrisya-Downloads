@@ -86,7 +86,8 @@ jobs:
             exit 1
           fi
 
-          META="$(gh release download "$TAG" --repo "$REPOSITORY" --pattern release.json --dir "$RUNNER_TEMP/release")"
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$REPOSITORY" --pattern release.json --dir "$RUNNER_TEMP/release"
           META_FILE="$RUNNER_TEMP/release/release.json"
           jq -e --arg v "${TAG#v}" --arg c "$CHANNEL" '.version == $v and .channel == $c' "$META_FILE" >/dev/null || {
             echo "::error::release.json version or channel does not match the GitHub release."
