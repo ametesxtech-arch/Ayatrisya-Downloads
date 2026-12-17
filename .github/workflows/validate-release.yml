@@ -1,0 +1,121 @@
+name: Validate desktop release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to validate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release assets and channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
+          MANUAL_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TAG="${EVENT_TAG:-$MANUAL_TAG}"
+          if [[ -z "$TAG" || "$TAG" == "v0.0.0" ]]; then
+            echo "::error::Historical v0.0.0 is retired. Publish a new version tag."
+            exit 1
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag format: $TAG"
+            exit 1
+          fi
+
+          RELEASE="$(gh release view "$TAG" --repo "$REPOSITORY" --json tagName,isDraft,isPrerelease,assets,url)"
+          IS_DRAFT="$(jq -r '.isDraft' <<<"$RELEASE")"
+          IS_PRERELEASE="$(jq -r '.isPrerelease' <<<"$RELEASE")"
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            echo "::error::Draft releases cannot be validated as published releases."
+            exit 1
+          fi
+
+          CHANNEL="stable"
+          MSI_NAME="Ayatrisya-x64.msi"
+          if [[ "$TAG" == *"-beta."* ]]; then
+            CHANNEL="beta"
+            MSI_NAME="Ayatrisya-x64-beta.msi"
+            [[ "$IS_PRERELEASE" == "true" ]] || { echo "::error::Beta tag is not marked prerelease."; exit 1; }
+          else
+            [[ "$IS_PRERELEASE" == "false" ]] || { echo "::error::Stable tag is incorrectly marked prerelease."; exit 1; }
+          fi
+
+          ASSET_NAMES="$(jq -r '.assets[].name' <<<"$RELEASE")"
+          grep -Fxq "$MSI_NAME" <<<"$ASSET_NAMES" || {
+            echo "::error::Missing required Windows MSI asset: $MSI_NAME"
+            exit 1
+          }
+          grep -Fxq "SHA256SUMS.txt" <<<"$ASSET_NAMES" || {
+            echo "::error::Missing SHA256SUMS.txt"
+            exit 1
+          }
+          grep -Fxq "release.json" <<<"$ASSET_NAMES" || {
+            echo "::error::Missing release.json"
+            exit 1
+          }
+
+          if ! grep -Eq '^Ayatrisya-linux-(x64|arm64)\.AppImage$' <<<"$ASSET_NAMES"; then
+            echo "::error::Missing a newly built architecture-labelled Linux AppImage."
+            exit 1
+          fi
+
+          if grep -Eiq '\.(dmg|pkg)$|\.app\.zip$' <<<"$ASSET_NAMES"; then
+            echo "::error::macOS is Coming Soon; do not upload macOS assets yet."
+            exit 1
+          fi
+
+          if grep -Eq '^Ayatrisya\.Setup\..*\.exe$' <<<"$ASSET_NAMES"; then
+            echo "::error::Legacy EXE installer detected. MSI is the only primary Windows installer."
+            exit 1
+          fi
+
+          META="$(gh release download "$TAG" --repo "$REPOSITORY" --pattern release.json --dir "$RUNNER_TEMP/release")"
+          META_FILE="$RUNNER_TEMP/release/release.json"
+          jq -e --arg v "${TAG#v}" --arg c "$CHANNEL" '.version == $v and .channel == $c' "$META_FILE" >/dev/null || {
+            echo "::error::release.json version or channel does not match the GitHub release."
+            exit 1
+          }
+
+          if [[ "$CHANNEL" == "stable" ]]; then
+            jq -e '.signature.required == true and .signature.publisher == "CN=Ametesx" and .signature.policy == "public-ca"' "$META_FILE" >/dev/null || {
+              echo "::error::Stable metadata must require publicly trusted CN=Ametesx Authenticode signing."
+              exit 1
+            }
+          else
+            jq -e '.signature.required == true and .signature.publisher == "CN=Ametesx" and .signature.policy == "pinned-beta"' "$META_FILE" >/dev/null || {
+              echo "::error::Beta metadata must identify the pinned beta signing policy."
+              exit 1
+            }
+          fi
+
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$TAG" --repo "$REPOSITORY" --dir "$RUNNER_TEMP/release-assets"
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum --check SHA256SUMS.txt
+
+          for asset in "$MSI_NAME" Ayatrisya-linux-*.AppImage; do
+            [[ -f "$asset" ]] || continue
+            grep -Fq "  $asset" SHA256SUMS.txt || {
+              echo "::error::Checksum entry missing for $asset"
+              exit 1
+            }
+          done
+
+          echo "Validated $CHANNEL release $TAG in $REPOSITORY"
