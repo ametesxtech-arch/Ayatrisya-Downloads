@@ -2,86 +2,94 @@
 
 This repository is the public binary distribution origin for Ayatrisya Desktop. It is not a source repository.
 
-## Public release discovery
+## Repository
+- Public distribution repository: `ametesxtech-arch/Ayatrisya-Downloads`
+- Releases API: `https://api.github.com/repos/ametesxtech-arch/Ayatrisya-Downloads/releases`
+- Latest stable endpoint: `https://api.github.com/repos/ametesxtech-arch/Ayatrisya-Downloads/releases/latest`
 
-Repository: `ametesxtech-arch/Ayatrisya-Downloads`
+The updater must read actual published releases from this repository. It must not use mocked releases or query the private source repository. Handle pagination, API rate limits, malformed metadata, draft releases, prereleases, and missing assets safely.
 
-GitHub Releases API:
-`https://api.github.com/repos/ametesxtech-arch/Ayatrisya-Downloads/releases`
+## Fresh release requirement
 
-Latest stable release API:
-`https://api.github.com/repos/ametesxtech-arch/Ayatrisya-Downloads/releases/latest`
+The old `v0.0.0` release and its EXE/DMG/AppImage assets are historical and obsolete. Do not reuse or repackage them as a current release. A fresh versioned tag and newly built assets are required. The old GitHub Release entry must be deleted or clearly retired from the Releases page before public launch; deleting tracked files from the Git tree does not delete GitHub Release assets.
 
-The desktop updater must query this public repository, not the private source repository. It must handle pagination and rate-limit responses, and must reject malformed release metadata.
+## Supported platforms
 
-## Channel rules
+| Platform | Required package | Policy |
+|---|---|---|
+| Windows x64 | `Ayatrisya-x64.msi` (stable), `Ayatrisya-x64-beta.msi` (beta) | MSI is the only primary Windows updater package |
+| Linux x64 | `Ayatrisya-linux-x64.AppImage` | Fresh build and install test required |
+| Linux ARM64 | `Ayatrisya-linux-arm64.AppImage` | Fresh build and install test required |
+| macOS | None | Coming Soon; do not build, upload, or advertise a package yet |
+
+A Linux release must contain at least one explicitly architecture-labelled AppImage that was actually built and tested. Do not label an x64 package as ARM64 or vice versa.
+
+## Version and channel rules
+
+- Stable tag: `vMAJOR.MINOR.PATCH`; GitHub `prerelease=false`.
+- Beta tag: `vMAJOR.MINOR.PATCH-beta.N`; GitHub `prerelease=true`.
+- Development builds are internal and must not be published as stable.
+- Do not use `v0.0.0` again.
+- Stable must only select stable releases and the exact `Ayatrisya-x64.msi` asset.
+- Beta must only select beta prereleases and the exact `Ayatrisya-x64-beta.msi` asset.
+- If a release has no compatible MSI for the selected channel, return an explicit `NO_COMPATIBLE_UPDATE` / `UP_TO_DATE` or error state as appropriate; never mark a nonexistent asset as downloaded, verified, or ready to install.
+
+## Required release files
+
+Every fresh release must include:
+1. Newly built Windows MSI for the channel.
+2. At least one newly built Linux AppImage with explicit architecture in the filename.
+3. `SHA256SUMS.txt`, computed from the final uploaded installer bytes.
+4. `release.json`, containing version, channel, platform, architecture, asset filename, SHA-256, publication timestamp, and signature policy.
+5. Release notes describing changes, fixed issues, known issues, and supported platforms.
+
+Do not commit installer binaries to Git. Attach packages to GitHub Releases.
+
+## Windows Authenticode policy
 
 ### Stable
-- Tag format: `vMAJOR.MINOR.PATCH`
-- GitHub prerelease: `false`
-- Windows primary asset: `Ayatrisya-x64.msi`
-- Required sidecar: `SHA256SUMS.txt`
-- Stable MSI must have a publicly trusted Authenticode chain and signer subject `CN=Ametesx`.
-- Never publish beta/development builds as stable.
+- Windows must report a valid Authenticode signature.
+- Signer subject must equal `CN=Ametesx`.
+- Certificate chain must terminate in a publicly trusted CA.
+- Self-signed certificates are rejected, even if locally trusted.
 
 ### Beta
-- Tag format: `vMAJOR.MINOR.PATCH-beta.N`
-- GitHub prerelease: `true`
-- Windows primary asset: `Ayatrisya-x64-beta.msi`
-- Required sidecar: `SHA256SUMS.txt`
-- Windows must report the Authenticode signature as `Valid`; publisher and thumbprint must match the pinned beta policy.
-- Beta must be opt-in and must never be offered to stable installations.
+- Windows must report a valid Authenticode signature.
+- Signer subject must equal `CN=Ametesx`.
+- Signer thumbprint must match the exact pinned beta certificate configured in the desktop updater.
+- The self-signed beta certificate is for controlled testers who explicitly trust it; it is not a publicly trusted publisher and must never be represented as one.
 
-### Development
-- Internal builds only. Do not publish as stable or beta. Do not expose development manifests to ordinary users.
+Linux packages must be hash-verified and packaged from the intended OS/architecture build. Do not weaken Windows signature enforcement to make Linux assets work.
 
-## Release asset policy
+## SHA-256 and anonymous-download verification
 
-A Windows release must include:
-1. The MSI installer for the correct channel.
-2. `SHA256SUMS.txt`, computed from the final uploaded MSI bytes.
-3. `release.json` with version, channel, platform, architecture, filename, SHA-256, publication timestamp, and signature policy identifier.
-4. Release notes describing changes and known issues.
+For each release:
+- Calculate SHA-256 only after the final artifact is produced.
+- Upload installers, `SHA256SUMS.txt`, and `release.json`.
+- Download the final uploaded files anonymously.
+- Recalculate SHA-256 and compare with the published sidecar and release metadata.
+- Check that each advertised asset URL returns HTTP 200.
+- Do not claim a real update test based on mocked release data.
 
-Optional platform assets may be added only after they are built and tested for their declared OS and architecture. macOS remains Coming Soon until a supported build is ready.
+## Secrets and publication
 
-Do not commit installer binaries to Git. Attach them to GitHub Releases.
+Never commit private signing keys, PFX/P12 files, PATs, API keys, Firebase service-account credentials, environment files, or user data.
 
-## Release JSON example
-
-This is a schema example, not a published release manifest:
-
-```json
-{
-  "schemaVersion": 1,
-  "product": "Ayatrisya Desktop",
-  "version": "1.2.3",
-  "channel": "stable",
-  "platform": "windows",
-  "architecture": "x64",
-  "asset": "Ayatrisya-x64.msi",
-  "sha256": "<64-character lowercase SHA-256 digest>",
-  "signature": {
-    "required": true,
-    "publisher": "CN=Ametesx",
-    "policy": "public-ca"
-  }
-}
-```
-
-For beta, use the beta asset name, `channel: "beta"`, and the pinned local beta certificate policy identifier. Never copy a placeholder digest into a release.
+The private source repository's release workflow must use a narrowly scoped token that can write Contents/Releases only to this public distribution repository. Do not embed any token in the desktop client.
 
 ## Publication gates
 
-Do not create or publish a release until:
-- The MSI build has completed and passed release-security checks.
-- The actual installer signature is valid under the target channel policy.
-- SHA-256 has been calculated from the final installer bytes.
-- The package version and MSI UpgradeCode are verified.
-- The release metadata points to an asset that exists in this repository.
-- An anonymous HTTP download check succeeds.
-- The update feed returns the correct channel and version.
+Do not publish until:
+- Builds are newly generated for the current release version.
+- Windows MSI signature is verified against the appropriate channel policy.
+- Linux AppImage architecture is verified and installation smoke-tested.
+- SHA-256 has been computed from final bytes.
+- Package version and MSI UpgradeCode are verified.
+- GitHub release channel metadata is correct.
+- The release has the required assets and metadata.
+- Anonymous asset downloads and checksum verification succeed.
+- Live desktop updater discovery selects the correct asset for stable and beta.
 
-## Secrets and history
+## macOS
 
-Never commit signing private keys, PFX/P12 files, PATs, API keys, Firebase service-account credentials, environment files, or user data. Use narrowly scoped CI secrets in the private source repository when publishing here.
+macOS is **Coming Soon**. Do not upload old or unverified DMG files. Publish macOS only after a fresh, supported build and signing/notarization readiness have been established.
