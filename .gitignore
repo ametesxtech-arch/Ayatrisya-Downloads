@@ -1,66 +1,18 @@
-# Ayatrisya desktop runtime and browser data
-.config/
-**/Cookies
-**/Cookies-journal
-**/Local State
-**/Session Storage/
-**/Local Storage/
-**/IndexedDB/
-**/Cache/
-**/Code Cache/
-**/GPUCache/
-**/Crash Reports/
-**/desktop-server.json
-
-# Local secrets and credentials
+# Secrets and signing materials
 .env
 .env.*
 !.env.example
-*.pem
+*.pfx
+*.p12
 *.key
-firebase_key.json
-service-account*.json
+*.pem
+*.snk
+*.jks
+*.keystore
 
-# Dependencies
-node_modules/
-**/node_modules/
-.pnpm-store/
-
-# Build outputs, caches, and TypeScript build info
-dist/
-**/dist/
-*.tsbuildinfo
-**/*.tsbuildinfo
-.tsbuildinfo
-
-# Downloaded binaries and installer artifacts
-generated-artifacts/
-artifacts/ayatrisya/war-mode-assets/
-*.AppImage
-*.dmg
-*.exe
-
-# Editor and OS metadata
-.vscode/
-.idea/
+# Local build outputs and temporary files
+*.part
+*.tmp
+*.log
 .DS_Store
 Thumbs.db
-
-# Logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-
-# Python & Temporary Caches
-__pycache__/
-*.pyc
-.pytest_cache/
-.firebase/
-scratch_test/
-artifacts/ayatrisya/build/*
-!artifacts/ayatrisya/build/installer.nsh
-attached_assets/
-artifacts/api-server/data/
-repos/
